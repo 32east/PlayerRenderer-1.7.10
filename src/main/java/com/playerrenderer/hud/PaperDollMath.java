@@ -17,6 +17,10 @@ public final class PaperDollMath {
     public static final double SNEAK_HEAD_DROP = 1.0 / 16.0 * 0.9375;
     /** {@code RenderPlayer} lowers every sneaking player other than the local one by this much. */
     public static final double SNEAK_RENDER_DROP = 0.125;
+    /** Share of the head's turn that the locked doll's body follows, so looking aside turns the shoulders a little. */
+    public static final double BODY_FOLLOW = 0.3;
+    /** Time constant of the doll's resting direction catching up with the body, in seconds. */
+    public static final double ANCHOR_SECONDS = 0.3;
 
     private PaperDollMath() {
     }
@@ -37,16 +41,34 @@ public final class PaperDollMath {
         return start + delta * (end - start);
     }
 
+    /**
+     * Moves the doll's resting direction towards the body's yaw; after about {@link #ANCHOR_SECONDS} most of a turn
+     * has been caught up with. Works on unwrapped yaws: the step is the wrapped difference.
+     */
+    public static float followAnchor(float anchor, float target, float dtSeconds) {
+        double k = 1 - Math.exp(-Math.max(0, dtSeconds) / ANCHOR_SECONDS);
+        return (float) (anchor + wrapDegrees(target - anchor) * k);
+    }
+
     /** How far the elytra pose has tipped the body over, from 0 at take-off to 1 once gliding. */
     public static float fallFlyingLeaning(float fallFlyingTicks) {
         return (float) clamp(fallFlyingTicks * fallFlyingTicks / 100f, 0f, 1f);
     }
 
     /**
-     * The head, body and pitch the doll is posed with, computed exactly as the 1.21 version does.
+     * The head, body and pitch the doll is posed with.
      *
-     * <p>Note that the head is clamped in absolute world yaw, not relative to the body: with a non-zero head range
-     * the head only follows the player while they face roughly south. That is how the 1.21 version behaves and it is kept.</p>
+     * <p>Pitch and UNLOCK are the 1.21 version's. LOCK is not: there the head and body yaw ranges clamped the
+     * absolute world yaw, so with a range set the head followed the player only while they faced roughly south,
+     * and with the default ranges of 0 the doll never turned at all. Here a locked doll rests facing the viewer and
+     * shows how the player turns relative to that rest: the head turns by the real head-to-body angle plus any
+     * turn of the body the rest has not caught up with yet, the body by that turn plus {@link #BODY_FOLLOW} of the
+     * head's. The ranges cap both; 0 keeps the old motionless doll.</p>
+     *
+     * <p>The turn is applied so the doll looks towards the side of the screen the player turns to, mirrored or not;
+     * the 1.21 formula made a mirrored doll look the opposite way.</p>
+     *
+     * @param anchorYaw the body yaw the doll rests at, following the body with a delay ({@link #followAnchor})
      */
     public static final class Rotations {
         /**
@@ -79,15 +101,17 @@ public final class PaperDollMath {
                                       double cfgHeadYaw, double cfgHeadYawRange,
                                       double cfgBodyYaw, double cfgBodyYawRange,
                                       double cfgPitch, double cfgPitchRange,
-                                      boolean lock) {
+                                      boolean lock, float anchorYaw, boolean mirrored) {
         final float headLerp = lerp(partialTicks, prevHeadYaw, headYaw);
-        final float headClamp = (float) clamp(headLerp, cfgHeadYaw - cfgHeadYawRange, cfgHeadYaw + cfgHeadYawRange);
         final float bodyLerp = lerp(partialTicks, prevBodyYaw, bodyYaw);
-        final float diff = headLerp - bodyLerp;
-        final float bodyClamp = (float) clamp(wrapDegrees(headClamp - diff), cfgBodyYaw - cfgBodyYawRange, cfgBodyYaw + cfgBodyYawRange);
         final float pitchClamp = (float) (clamp(lerp(partialTicks, prevPitch, pitch), -cfgPitchRange, cfgPitchRange) + cfgPitch);
 
-        return new Rotations(lock, 180 - headClamp, 180 - bodyClamp, pitchClamp);
+        final float twist = wrapDegrees(headLerp - bodyLerp);
+        final float bodyTurn = wrapDegrees(bodyLerp - anchorYaw);
+        final double side = mirrored ? -1 : 1;
+        final double dollBody = cfgBodyYaw + side * clamp(bodyTurn + BODY_FOLLOW * twist, -cfgBodyYawRange, cfgBodyYawRange);
+        final double dollHead = cfgHeadYaw + side * clamp(bodyTurn + twist, -cfgHeadYawRange, cfgHeadYawRange);
+        return new Rotations(lock, (float) (180 - dollHead), (float) (180 - dollBody), pitchClamp);
     }
 
     /** What the renderer needs to know about the entity to place it; mirrors the 1.21 pose queries. */

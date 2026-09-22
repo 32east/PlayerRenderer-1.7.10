@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConfigsTest {
-    /** Id, default, min, max of every option; defaults and ranges are the 1.21 version's. */
+    /** Id, default, min, max of every option: the 1.21 version's, except the head and body yaw ranges. */
     private static final Object[][] EXPECTED = {
             {"playerrenderer:display_paperdoll", true, null, null},
             {"playerrenderer:rotation_mode", Configs.RotationMode.LOCK, null, null},
@@ -31,9 +31,9 @@ class ConfigsTest {
             {"playerrenderer:pitch", 0.0, -90.0, 90.0},
             {"playerrenderer:pitch_range", 20.0, 0.0, 90.0},
             {"playerrenderer:head_yaw", -7.5, -180.0, 180.0},
-            {"playerrenderer:head_yaw_range", 0.0, 0.0, 180.0},
+            {"playerrenderer:head_yaw_range", 60.0, 0.0, 180.0},
             {"playerrenderer:body_yaw", 0.0, -180.0, 180.0},
-            {"playerrenderer:body_yaw_range", 0.0, 0.0, 180.0},
+            {"playerrenderer:body_yaw_range", 25.0, 0.0, 180.0},
             {"playerrenderer:pose_offset_method", Configs.PoseOffsetMethod.AUTO, null, null},
             {"playerrenderer:sneak_offset_y", -0.35, -3.0, 3.0},
             {"playerrenderer:elytra_offset_y", -1.22, -3.0, 3.0},

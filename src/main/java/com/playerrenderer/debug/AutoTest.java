@@ -85,6 +85,8 @@ public class AutoTest {
     /** Window size for comparable shots; GUI scale 2 makes the GUI 640x360. */
     private static final int WIDTH = 1280, HEIGHT = 720, GUI_SCALE = 2;
     private static final int STEP_TIMEOUT = 600;
+    /** Runs a short named script instead of the full suite, e.g. {@code -Dplayerrenderer.autotest.scenario=boat}. */
+    private static final String SCENARIO = System.getProperty("playerrenderer.autotest.scenario", "");
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private final PaperDollRenderer renderer = PaperDollRenderer.getInstance();
@@ -261,6 +263,59 @@ public class AutoTest {
         }
     }
 
+    /** Like {@link #capture} but returns the doll's depth, top row first; 1 where nothing was drawn. */
+    private float[] captureDepth(float partialTicks) {
+        int w = mc.displayWidth, h = mc.displayHeight;
+        Framebuffer fb = new Framebuffer(w, h, true);
+        PaperDollRenderer.keepDepthForTest = true;
+        try {
+            fb.setFramebufferColor(0, 0, 0, 0);
+            fb.framebufferClear();
+            fb.bindFramebuffer(true);
+            renderer.render(partialTicks);
+            FloatBuffer buffer = BufferUtils.createFloatBuffer(w * h);
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
+            GL11.glReadPixels(0, 0, w, h, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, buffer);
+            float[] bottomUp = new float[w * h];
+            buffer.get(bottomUp);
+            float[] topDown = new float[w * h];
+            for (int y = 0; y < h; y++) {
+                System.arraycopy(bottomUp, (h - 1 - y) * w, topDown, y * w, w);
+            }
+            return topDown;
+        } finally {
+            PaperDollRenderer.keepDepthForTest = false;
+            GL11.glDepthMask(true);
+            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
+            mc.getFramebuffer().bindFramebuffer(true);
+            fb.deleteFramebuffer();
+        }
+    }
+
+    /**
+     * Mean x of the nearest pixels among the head's rows: the edge of the face that is closest to the viewer. A head
+     * turned towards the right of the screen brings its left front edge forward, and the other way round.
+     */
+    private int nearestHeadX(float[] depth, int[] box) {
+        int w = mc.displayWidth;
+        int bottom = box[1] + (box[3] - box[1]) / 8;
+        float min = 1;
+        for (int y = box[1]; y <= bottom; y++) {
+            for (int x = box[0]; x <= box[2]; x++) min = Math.min(min, depth[y * w + x]);
+        }
+        long sum = 0;
+        int n = 0;
+        for (int y = box[1]; y <= bottom; y++) {
+            for (int x = box[0]; x <= box[2]; x++) {
+                if (depth[y * w + x] <= min + 1e-5F) {
+                    sum += x;
+                    n++;
+                }
+            }
+        }
+        return n == 0 ? -1 : (int) (sum / n);
+    }
+
     private void saveCapture(DollImage image, String name) {
         image.save(new File(mc.mcDataDir, "screenshots/pr-probe-" + name + ".png"));
     }
@@ -306,6 +361,8 @@ public class AutoTest {
         mc.thePlayer.limbSwingAmount = mc.thePlayer.prevLimbSwingAmount = 0;
         mc.thePlayer.swingProgress = mc.thePlayer.prevSwingProgress = 0;
         mc.thePlayer.hurtTime = 0;
+        // The doll rests where the body now faces, as if the player had stood like this for a while
+        renderer.settle();
     }
 
     private static void resize(Minecraft mc, int width, int height) {
@@ -389,13 +446,19 @@ public class AutoTest {
         step("settle world", 100, this::setUpWorld);
         step("wait on ground", 60, () -> check(mc.thePlayer.onGround, "player on the ground", "y=" + mc.thePlayer.posY));
 
+        if ("boat".equals(SCENARIO)) {
+            buildBoatScenario();
+            step("finish", 20, this::finish);
+            return;
+        }
+
         probe("defaults: placement and size", 5, this::probeDefaults);
         probe("mirror image", 2, this::probeMirror);
         probe("size and offset", 2, this::probeSizeOffset);
         probe("rotation Y turns the doll", 2, this::probeRotationY);
         probe("lock ignores where the player faces", 2, this::probeLock);
         probe("pitch range", 2, this::probePitch);
-        probe("head yaw range follows the head", 2, this::probeHeadRange);
+        probe("looking around turns the doll", 2, this::probeHeadRange);
         probe("hurt flash", 2, this::probeHurt);
         probe("hand swing", 2, this::probeSwing);
         probe("sneaking and posture offsets", 2, this::probeSneak);
@@ -578,6 +641,45 @@ public class AutoTest {
         step("finish", 20, this::finish);
     }
 
+    /** Looks at a rider in a boat from the world camera and from the doll, at several angles. */
+    private void buildBoatScenario() {
+        step("mount a boat", 2, this::mountBoat);
+        stepUntil("in the boat", 1, () -> {
+        }, () -> mc.thePlayer.ridingEntity instanceof EntityBoat);
+        step("face the bow", 20, () -> {
+            // Look along the boat, the way a rowing player sits
+            float yaw = mc.thePlayer.ridingEntity.rotationYaw - 90;
+            holdStill(yaw);
+            note("boat yaw " + mc.thePlayer.ridingEntity.rotationYaw + ", player yaw " + yaw
+                    + ", boat y " + mc.thePlayer.ridingEntity.posY + ", player feet " + (mc.thePlayer.posY - mc.thePlayer.yOffset));
+            mc.gameSettings.thirdPersonView = 2;
+            mc.gameSettings.hideGUI = true;
+        });
+        step("world: front", 20, () -> shot("boat-world-front"));
+        step("world: side", 2, () -> holdStill(mc.thePlayer.rotationYaw + 90));
+        step("world: side shot", 20, () -> shot("boat-world-side"));
+        step("doll views", 2, () -> {
+            mc.gameSettings.thirdPersonView = 0;
+            mc.gameSettings.hideGUI = false;
+            holdStill(mc.thePlayer.ridingEntity.rotationYaw - 90);
+        });
+        probe("doll captures", 10, pt -> {
+            CONFIGS.resetAll();
+            CONFIGS.offsetX.setValue(0.5);
+            CONFIGS.offsetY.setValue(0.8);
+            CONFIGS.size.setValue(0.25);
+            for (double y : new double[]{0, 45, 90, 135}) {
+                CONFIGS.rotationY.setValue(y);
+                saveCapture(capture(pt), "boat-doll-y" + (int) y);
+            }
+            CONFIGS.rotationY.setValue(0.0);
+            CONFIGS.rotationX.setValue(-35.0);
+            saveCapture(capture(pt), "boat-doll-from-above");
+            CONFIGS.resetAll();
+        });
+        step("dismount", 2, this::dismount);
+    }
+
     private boolean startedWorld;
     private long countStart, lingerStart, drawnBefore;
 
@@ -728,11 +830,17 @@ public class AutoTest {
         DollImage a = capture(pt);
         holdStill(90);
         DollImage b = capture(pt);
+        check(DollImage.mismatch(a, b, 0) == 0, "locked: at rest the doll faces the viewer whatever the world yaw",
+                String.format("%.4f", DollImage.mismatch(a, b, 0)));
+        // Same neck twist of 35 degrees, facing south and facing north-east: the same doll
+        holdStill(0);
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 35;
+        DollImage c = capture(pt);
         holdStill(-135);
         mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = -100;
-        DollImage c = capture(pt);
-        check(DollImage.mismatch(a, b, 0) == 0 && DollImage.mismatch(a, c, 0) == 0, "locked: the doll ignores the player's yaw",
-                String.format("%.4f %.4f", DollImage.mismatch(a, b, 0), DollImage.mismatch(a, c, 0)));
+        DollImage d = capture(pt);
+        check(DollImage.mismatch(c, d, 0) == 0, "locked: only the turn relative to the body shows",
+                String.format("%.4f", DollImage.mismatch(c, d, 0)));
 
         CONFIGS.rotationMode.setValue(Configs.RotationMode.UNLOCK);
         holdStill(0);
@@ -765,19 +873,55 @@ public class AutoTest {
     private void probeHeadRange(float pt) {
         CONFIGS.resetAll();
         holdStill(0);
-        DollImage fixed = capture(pt);
-        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 20;
-        DollImage turnedFixed = capture(pt);
-        check(DollImage.mismatch(fixed, turnedFixed, 0) == 0, "head range 0 keeps the head still", "");
-        CONFIGS.headYawRange.setValue(45.0);
-        DollImage turned = capture(pt);
-        check(DollImage.mismatch(fixed, turned, 0) > 0, "head range 45 lets the head follow",
-                "head=" + renderer.getLastRender().headYaw);
-        check(Math.abs(renderer.getLastRender().headYaw - 160) < 0.01, "head yaw is 180 minus the clamped yaw",
-                "head=" + renderer.getLastRender().headYaw);
+        DollImage rest = capture(pt);
+        saveCapture(rest, "look-rest");
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = -40;
+        saveCapture(capture(pt), "look-left");
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 75;
+        saveCapture(capture(pt), "look-right-far");
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 0;
+
+        // Looking 40 degrees to the right: the head follows, the shoulders a little
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 40;
+        DollImage looking = capture(pt);
+        saveCapture(looking, "looking-right");
+        PaperDollRenderer.LastRender lr = renderer.getLastRender();
+        check(DollImage.mismatch(rest, looking, 0) > 0, "looking aside shows on the doll", "");
+        check(Math.abs(lr.headYaw - (180 - (-7.5 - 40))) < 0.01 && Math.abs(lr.bodyYaw - (180 + 12)) < 0.01,
+                "the head turns 40 and the body 30% of it", "head=" + lr.headYaw + " body=" + lr.bodyYaw);
+        for (boolean mirrored : new boolean[]{true, false}) {
+            CONFIGS.mirrored.setValue(mirrored);
+            int[] box = capture(pt).bbox();
+            mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 40;
+            int right = nearestHeadX(captureDepth(pt), box);
+            mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = -40;
+            int left = nearestHeadX(captureDepth(pt), box);
+            check(right < left, "looking right turns the head to the right of the screen" + (mirrored ? "" : " (not mirrored)"),
+                    "nearest head edge x: looking right " + right + ", looking left " + left);
+        }
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 0;
+
+        // Ranges of 0: the motionless doll of the 1.21 defaults
+        CONFIGS.mirrored.setValue(true);
+        CONFIGS.headYawRange.setValue(0.0);
+        CONFIGS.bodyYawRange.setValue(0.0);
+        DollImage still = capture(pt);
+        check(DollImage.mismatch(rest, still, 0) == 0, "yaw ranges of 0 keep the doll still", "");
+
+        // A body swinging round shows before the doll catches up with it
+        CONFIGS.resetAll();
+        holdStill(0);
+        capture(pt);
+        mc.thePlayer.renderYawOffset = mc.thePlayer.prevRenderYawOffset = 50;
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 50;
+        capture(pt);
+        lr = renderer.getLastRender();
+        check(Math.abs(lr.bodyYaw - (180 + 25)) < 0.01, "a fresh turn swings the body, up to its range", "body=" + lr.bodyYaw);
         holdStill(0);
         CONFIGS.resetAll();
     }
+
+
 
     private void probeHurt(float pt) {
         CONFIGS.resetAll();
@@ -965,16 +1109,25 @@ public class AutoTest {
         CONFIGS.renderVehicle.setValue(false);
         DollImage riderOnly = capture(pt);
         check(renderer.getLastRender().vehicle == null, "render vehicle off leaves the pig out", "");
+        double hidden = hiddenShare(riderOnly, withPig);
+        check(hidden > 0.02, "the pig hides part of the rider (they share one depth buffer)",
+                String.format("%.1f%% of the rider covered", hidden * 100));
         int[] a = withPig.bbox(), b = riderOnly.bbox();
         check(a != null && b != null && a[3] > b[3] + 5 && withPig.coveredCount() > riderOnly.coveredCount() * 1.2,
                 "the pig is drawn below the rider", box(a) + " vs " + box(b) + ", pixels "
                         + withPig.coveredCount() + " vs " + riderOnly.coveredCount());
-        // With the mount's yaw pinned, turning the pig must not turn the rider either
-        float yaw = pig.rotationYaw;
-        ((EntityPig) pig).renderYawOffset = ((EntityPig) pig).prevRenderYawOffset = yaw + 90;
+        // Once the mount has settled, the way it faces in the world does not show: neither does the rider's.
+        // The whole pig turns, head and body; turning only its body would be the pig looking aside
+        EntityPig mount = (EntityPig) pig;
+        float body = mount.renderYawOffset, head = mount.rotationYawHead;
+        mount.renderYawOffset = mount.prevRenderYawOffset = body + 90;
+        mount.rotationYawHead = mount.prevRotationYawHead = head + 90;
+        renderer.settle();
         DollImage turned = capture(pt);
-        ((EntityPig) pig).renderYawOffset = ((EntityPig) pig).prevRenderYawOffset = yaw;
-        check(DollImage.mismatch(riderOnly, turned, 0) == 0, "a turning mount does not spin the locked rider", "");
+        mount.renderYawOffset = mount.prevRenderYawOffset = body;
+        mount.rotationYawHead = mount.prevRotationYawHead = head;
+        renderer.settle();
+        check(DollImage.mismatch(riderOnly, turned, 0) == 0, "a settled mount does not spin the locked rider", "");
         CONFIGS.resetAll();
     }
 
@@ -994,12 +1147,18 @@ public class AutoTest {
         CONFIGS.resetAll();
         DollImage boat = capture(pt);
         saveCapture(boat, "boat");
-        check(renderer.getLastRender().vehicle instanceof EntityBoat && boat.bbox() != null, "a boat renders under the rider", "");
-        // 1.7.10 seats the rider 0.4 forward of the boat's centre; locked, that has to come out straight behind the doll
         PaperDollRenderer.LastRender lr = renderer.getLastRender();
+        check(lr.vehicle instanceof EntityBoat && boat.bbox() != null, "a boat renders under the rider", "");
+        // 1.7.10 seats the rider 0.4 forward of the boat's centre; locked, that has to come out straight behind the doll
         check(Math.abs(lr.vehicleOffsetX) < 0.02 && Math.abs(lr.vehicleOffsetZ - 0.4) < 0.02,
                 "the boat lines up behind the locked rider",
                 String.format("offset x=%.3f z=%.3f", lr.vehicleOffsetX, lr.vehicleOffsetZ));
+        CONFIGS.renderVehicle.setValue(false);
+        DollImage riderOnly = capture(pt);
+        CONFIGS.renderVehicle.setValue(true);
+        double hidden = hiddenShare(riderOnly, boat);
+        check(hidden > 0.02, "the boat's walls hide part of the rider",
+                String.format("%.1f%% of the rider covered", hidden * 100));
     }
 
     private void dismount() {
@@ -1057,6 +1216,17 @@ public class AutoTest {
                     String.format("same=%.3f flipped=%.3f", tagSame, tagFlipped));
         }
         CONFIGS.resetAll();
+    }
+
+    /** Share of the rider's pixels (drawn alone) that come out different once the mount is drawn too. */
+    private static double hiddenShare(DollImage riderAlone, DollImage withMount) {
+        int rider = 0, changed = 0;
+        for (int i = 0; i < riderAlone.argb.length; i++) {
+            if ((riderAlone.argb[i] >>> 24) == 0) continue;
+            rider++;
+            if (riderAlone.argb[i] != withMount.argb[i]) changed++;
+        }
+        return rider == 0 ? 0 : changed / (double) rider;
     }
 
     /** First row under the name tag: the tag and the head are separated by empty rows. */

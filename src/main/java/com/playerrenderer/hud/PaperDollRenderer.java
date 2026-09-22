@@ -32,6 +32,8 @@ import java.lang.reflect.Field;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import static com.playerrenderer.PlayerRenderer.CONFIGS;
 
@@ -71,9 +73,14 @@ public class PaperDollRenderer {
 
     private static final PaperDollRenderer INSTANCE = new PaperDollRenderer();
 
+    /** Test hook: leaves the doll's depth in the buffer after drawing, so the in-game test can read it back. */
+    public static boolean keepDepthForTest;
+
     private final Minecraft minecraft = Minecraft.getMinecraft();
     private final FloatBuffer lightBuffer = BufferUtils.createFloatBuffer(4);
     private final LastRender lastRender = new LastRender();
+    /** Where each drawn entity's doll rests, following its body with a delay; see PaperDollMath.rotations. */
+    private final Map<Entity, Anchor> anchors = new WeakHashMap<>();
     private boolean rendering;
     /** Set while a mirrored doll is drawn, whose triangles are wound clockwise on screen. */
     private boolean mirroredWinding;
@@ -141,6 +148,34 @@ public class PaperDollRenderer {
         return lastRender;
     }
 
+    private static final class Anchor {
+        float yaw;
+        long nanos;
+
+        Anchor(float yaw, long nanos) {
+            this.yaw = yaw;
+            this.nanos = nanos;
+        }
+    }
+
+    /** The resting yaw for this entity's doll this frame. A doll unseen for a second starts again at rest. */
+    private float anchorFor(EntityLivingBase entity, float bodyLerp) {
+        long now = System.nanoTime();
+        Anchor anchor = anchors.get(entity);
+        if (anchor == null || now - anchor.nanos > 1_000_000_000L) {
+            anchors.put(entity, new Anchor(bodyLerp, now));
+            return bodyLerp;
+        }
+        anchor.yaw = PaperDollMath.followAnchor(anchor.yaw, bodyLerp, (now - anchor.nanos) / 1e9F);
+        anchor.nanos = now;
+        return anchor.yaw;
+    }
+
+    /** Puts every doll at rest where its body faces now, as if nothing had turned lately. For the in-game test. */
+    public void settle() {
+        anchors.clear();
+    }
+
     /** How many times a renderer threw while drawing the doll. */
     public int getFailureCount() {
         return failures;
@@ -192,6 +227,8 @@ public class PaperDollRenderer {
         if (targetEntity == null) return;
 
         rendering = true;
+        // One depth buffer for the whole doll: the mount and the rider have to hide each other where they overlap
+        clearDepth();
         ScaledResolution resolution = new ScaledResolution(minecraft, minecraft.displayWidth, minecraft.displayHeight);
         int scaledWidth = resolution.getScaledWidth();
         int scaledHeight = resolution.getScaledHeight();
@@ -238,8 +275,16 @@ public class PaperDollRenderer {
         } finally {
             if (vehicleBackup != null) vehicleBackup.restore();
             backup.restore();
+            // Whatever the HUD or the screen draws next starts from a clean depth buffer, as it would without a doll
+            if (!keepDepthForTest) clearDepth();
             rendering = false;
         }
+    }
+
+    private static void clearDepth() {
+        // glClear honours the depth write mask, so the mask has to be on for the clear to do anything
+        GL11.glDepthMask(true);
+        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
     }
 
     /**
@@ -332,6 +377,7 @@ public class PaperDollRenderer {
             EtFuturumCompat.setElytraFlying(targetEntity, false);
         }
 
+        final float bodyLerp = PaperDollMath.lerp(partialTicks, targetEntity.prevRenderYawOffset, targetEntity.renderYawOffset);
         PaperDollMath.Rotations rotations = PaperDollMath.rotations(partialTicks,
                 targetEntity.prevRotationYawHead, targetEntity.rotationYawHead,
                 targetEntity.prevRenderYawOffset, targetEntity.renderYawOffset,
@@ -339,7 +385,8 @@ public class PaperDollRenderer {
                 CONFIGS.headYaw.getValue(), CONFIGS.headYawRange.getValue(),
                 CONFIGS.bodyYaw.getValue(), CONFIGS.bodyYawRange.getValue(),
                 CONFIGS.pitch.getValue(), CONFIGS.pitchRange.getValue(),
-                CONFIGS.rotationMode.getValue() == RotationMode.LOCK);
+                CONFIGS.rotationMode.getValue() == RotationMode.LOCK,
+                anchorFor(targetEntity, bodyLerp), CONFIGS.mirrored.getValue());
         if (rotations.locked) {
             targetEntity.rotationYawHead = targetEntity.prevRotationYawHead = rotations.headYaw;
             targetEntity.renderYawOffset = targetEntity.prevRenderYawOffset = rotations.bodyYaw;
@@ -407,7 +454,6 @@ public class PaperDollRenderer {
         GL11.glPushMatrix();
         GL11.glLoadIdentity();
         try {
-            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
             GL11.glEnable(GL11.GL_DEPTH_TEST);
             GL11.glDepthMask(true);
             GL11.glDepthFunc(GL11.GL_LEQUAL);
@@ -471,7 +517,6 @@ public class PaperDollRenderer {
             GL11.glEnable(GL11.GL_CULL_FACE);
             GL11.glDepthFunc(GL11.GL_LEQUAL);
             GL11.glDepthMask(true);
-            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
             if (blendWas) GL11.glEnable(GL11.GL_BLEND);
             else GL11.glDisable(GL11.GL_BLEND);
             if (fogWas) GL11.glEnable(GL11.GL_FOG);

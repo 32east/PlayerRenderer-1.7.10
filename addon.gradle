@@ -6,6 +6,10 @@ tasks.configureEach { task ->
     if (task.name.startsWith('runClient') && task instanceof JavaExec) {
         if (project.hasProperty('autotest')) {
             task.jvmArgs '-Dplayerrenderer.autotest=true'
+            // -PautotestScenario=boat runs a short named script instead of the whole suite
+            if (project.hasProperty('autotestScenario')) {
+                task.jvmArgs "-Dplayerrenderer.autotest.scenario=${project.property('autotestScenario')}"
+            }
         }
     }
 }

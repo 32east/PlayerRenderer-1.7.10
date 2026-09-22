@@ -8,8 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Expected numbers are worked out by hand from the 1.21 version's {@code transformEntity} and
- * {@code getPoseOffsetY}, not from this code.
+ * Expected numbers are worked out by hand: pitch and posture offsets from the 1.21 version's {@code transformEntity}
+ * and {@code getPoseOffsetY}, the locked yaw from the rule documented on {@link PaperDollMath#rotations}.
  */
 class PaperDollMathTest {
     private static final double EPS = 1e-4;
@@ -25,55 +25,95 @@ class PaperDollMathTest {
         assertEquals(-1f, PaperDollMath.wrapDegrees(359f));
     }
 
+    /** Default ranges (head 60, body 25), head offset -7.5, pitch ±20, not mirrored unless asked. */
+    private static PaperDollMath.Rotations locked(float head, float body, float anchor, boolean mirrored) {
+        return PaperDollMath.rotations(1f, head, head, body, body, 0f, 0f,
+                -7.5, 60, 0, 25, 0, 20, true, anchor, mirrored);
+    }
+
     @Test
-    void lockedDefaultsPinHeadAndBody() {
-        // head lerp 105, body lerp 95, pitch lerp 35; head clamped to [-7.5, -7.5], body to [0, 0], pitch to ±20
-        PaperDollMath.Rotations r = PaperDollMath.rotations(0.5f,
-                100f, 110f, 90f, 100f, 30f, 40f,
-                -7.5, 0, 0, 0, 0, 20, true);
-        assertTrue(r.locked);
+    void atRestTheDollFacesTheViewerWhateverTheWorldYaw() {
+        for (float yaw : new float[]{0f, 90f, -135f, 725f}) {
+            PaperDollMath.Rotations r = locked(yaw, yaw, yaw, false);
+            assertTrue(r.locked);
+            assertEquals(187.5f, r.headYaw, EPS, "yaw " + yaw);
+            assertEquals(180f, r.bodyYaw, EPS, "yaw " + yaw);
+        }
+    }
+
+    @Test
+    void lookingAsideTurnsTheHeadAndTheShouldersALittle() {
+        // head 40 right of the body: the head turns 40, the body 0.3 of that
+        PaperDollMath.Rotations r = locked(40f, 0f, 0f, false);
+        assertEquals(180f - (-7.5f + 40f), r.headYaw, EPS);
+        assertEquals(180f - 12f, r.bodyYaw, EPS);
+    }
+
+    @Test
+    void aMirroredDollTurnsTheOtherWaySoItStillLooksTheSameSide() {
+        PaperDollMath.Rotations r = locked(40f, 0f, 0f, true);
+        assertEquals(180f - (-7.5f - 40f), r.headYaw, EPS);
+        assertEquals(180f + 12f, r.bodyYaw, EPS);
+    }
+
+    @Test
+    void rangesCapTheTurn() {
+        PaperDollMath.Rotations r = locked(100f, 0f, 0f, false);
+        assertEquals(180f - (-7.5f + 60f), r.headYaw, EPS, "head capped at 60");
+        assertEquals(180f - 25f, r.bodyYaw, EPS, "body capped at 25");
+    }
+
+    @Test
+    void zeroRangesKeepTheOldMotionlessDoll() {
+        PaperDollMath.Rotations r = PaperDollMath.rotations(1f, 70f, 70f, 10f, 10f, 0f, 0f,
+                -7.5, 0, 0, 0, 0, 20, true, -40f, false);
         assertEquals(187.5f, r.headYaw, EPS);
         assertEquals(180f, r.bodyYaw, EPS);
-        assertEquals(20f, r.pitch, EPS);
     }
 
     @Test
-    void openRangesFollowTheEntity() {
-        // head 40, body 20, so the head is 20 to the side; pitch -50 clamped to ±90 then +5
-        PaperDollMath.Rotations r = PaperDollMath.rotations(1f,
-                0f, 40f, 10f, 20f, 0f, -50f,
-                0, 180, 0, 180, 5, 90, true);
-        assertEquals(140f, r.headYaw, EPS);
-        assertEquals(160f, r.bodyYaw, EPS);
-        assertEquals(-45f, r.pitch, EPS);
+    void aTurnNotYetCaughtUpWithShowsOnBoth() {
+        // The body has swung 50 past where the doll rests, the head with it
+        PaperDollMath.Rotations r = locked(50f, 50f, 0f, false);
+        assertEquals(180f - (-7.5f + 50f), r.headYaw, EPS);
+        assertEquals(180f - 25f, r.bodyYaw, EPS);
     }
 
     @Test
-    void bodyAngleWrapsAround() {
-        // head clamps to 170, head - body = -300, 170 + 300 = 470 wraps to 110
-        PaperDollMath.Rotations r = PaperDollMath.rotations(1f,
-                0f, 0f, 300f, 300f, 0f, 0f,
-                170, 0, 0, 180, 0, 20, true);
-        assertEquals(10f, r.headYaw, EPS);
-        assertEquals(70f, r.bodyYaw, EPS);
+    void turnsAreMeasuredTheShortWayRound() {
+        // rest at 170, body at -170: 20 degrees past the rest, not 340 back
+        PaperDollMath.Rotations r = locked(-170f, -170f, 170f, false);
+        assertEquals(180f - (-7.5f + 20f), r.headYaw, EPS);
+        assertEquals(180f - 20f, r.bodyYaw, EPS);
     }
 
     @Test
-    void headIsClampedInAbsoluteWorldYaw() {
-        // 1.21 behaviour, kept: a head at 725 degrees is not 5 degrees off-centre, it is past the +22.5 limit
-        PaperDollMath.Rotations r = PaperDollMath.rotations(1f,
-                725f, 725f, 725f, 725f, 0f, 0f,
-                -7.5, 30, 0, 0, 0, 20, true);
-        assertEquals(180f - 22.5f, r.headYaw, EPS);
+    void pitchIsClampedThenOffset() {
+        // pitch lerp 35 clamped to ±20; -50 clamped to ±90 then +5
+        PaperDollMath.Rotations a = PaperDollMath.rotations(0.5f, 0f, 0f, 0f, 0f, 30f, 40f,
+                -7.5, 60, 0, 25, 0, 20, true, 0f, false);
+        assertEquals(20f, a.pitch, EPS);
+        PaperDollMath.Rotations b = PaperDollMath.rotations(1f, 0f, 0f, 0f, 0f, 0f, -50f,
+                -7.5, 60, 0, 25, 5, 90, true, 0f, false);
+        assertEquals(-45f, b.pitch, EPS);
     }
 
     @Test
     void unlockLeavesYawAloneButStillClampsPitch() {
         PaperDollMath.Rotations r = PaperDollMath.rotations(0.25f,
                 10f, 50f, 10f, 50f, 80f, 80f,
-                -7.5, 0, 0, 0, 0, 20, false);
+                -7.5, 0, 0, 0, 0, 20, false, 0f, false);
         assertFalse(r.locked);
         assertEquals(20f, r.pitch, EPS);
+    }
+
+    @Test
+    void theRestCatchesUpWithTheBody() {
+        assertEquals(0f, PaperDollMath.followAnchor(0f, 90f, 0f), EPS, "no time, no move");
+        float after = PaperDollMath.followAnchor(0f, 90f, (float) PaperDollMath.ANCHOR_SECONDS);
+        assertEquals(90 * (1 - Math.exp(-1)), after, 1e-3, "a time constant covers 63%");
+        assertEquals(90f, PaperDollMath.followAnchor(0f, 90f, 10f), 1e-3, "and it gets there");
+        assertEquals(190f, PaperDollMath.followAnchor(170f, -170f, 10f), 1e-3, "the short way round");
     }
 
     @Test
