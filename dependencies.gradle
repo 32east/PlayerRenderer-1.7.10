@@ -1,0 +1,20 @@
+/*
+ * Dependencies of the mod. See the GTNH buildscript documentation for the available configurations:
+ *  - runtimeOnlyNonPublishable("g:n:v:c"): present in runClient/runServer only, never published
+ *  - devOnlyNonPublishable(rfg.deobf(...)): an obfuscated jar deobfuscated for the dev environment
+ */
+dependencies {
+    // Dev only: SkinPort gives the test client real 64x64 skins and swaps in its own player renderer, which is
+    // exactly what the paper doll has to survive in GT New Horizons. The released jar is obfuscated, so it goes
+    // through deobf to run against the dev mappings. Drop it into run/devmods to enable it.
+    def skinPort = project.file("run/devmods/SkinPort-1.7.10-v10n.jar")
+    if (skinPort.exists()) {
+        runtimeOnlyNonPublishable(rfg.deobf(project.files(skinPort)))
+    }
+
+    // Plain JUnit for the parts that do not need a running game: the config model, its JSON file,
+    // the rotation and posture math and the language files.
+    testImplementation(platform("org.junit:junit-bom:5.10.3"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}

@@ -1,0 +1,54 @@
+// Extra build configuration on top of the GTNH convention.
+
+// `./gradlew runClient -Pautotest` boots a flat world, runs the in-game checks, writes screenshots into
+// run/client/screenshots and quits. See com.playerrenderer.debug.AutoTest.
+tasks.configureEach { task ->
+    if (task.name.startsWith('runClient') && task instanceof JavaExec) {
+        if (project.hasProperty('autotest')) {
+            task.jvmArgs '-Dplayerrenderer.autotest=true'
+        }
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+// `./gradlew installMod` drops the freshly reobfuscated jar into the GT New Horizons mods folder,
+// under a fixed name, so a stale build can never be picked up by mistake.
+def packMods = file(System.getenv('PR_PACK_MODS')
+    ?: "${System.getProperty('user.home')}/AppData/Roaming/.tlauncher/legacy/Minecraft/game/mods")
+
+tasks.register('installMod', Copy) {
+    group = 'playerrenderer'
+    description = 'Copy the built mod into the modpack mods folder'
+    // reobfJar, not jar: `jar` is the dev artifact and still carries MCP names, which blow up
+    // at runtime with NoSuchMethodError.
+    from(tasks.named('reobfJar').flatMap { it.archiveFile })
+    into packMods
+    rename { 'playerrenderer.jar' }
+    doFirst {
+        source.files.each { f ->
+            if (f.name.endsWith('-dev.jar')) {
+                throw new GradleException("Refusing to install ${f.name}: that is the dev jar, not the reobfuscated one")
+            }
+        }
+        // Forge loads classes from the jar lazily, so swapping it under a running client breaks the first
+        // class that was not loaded yet. Windows refuses to rename a jar a JVM holds open: that is the check.
+        def installed = new File(packMods, 'playerrenderer.jar')
+        if (installed.exists()) {
+            def probe = new File(packMods, 'playerrenderer.jar.lockcheck')
+            if (!installed.renameTo(probe)) {
+                throw new GradleException("${installed} is locked: close the game before installing")
+            }
+            probe.renameTo(installed)
+        }
+    }
+    doLast {
+        logger.lifecycle("installed ${packMods}/playerrenderer.jar")
+    }
+}

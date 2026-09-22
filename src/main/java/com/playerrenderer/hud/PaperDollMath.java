@@ -1,0 +1,134 @@
+package com.playerrenderer.hud;
+
+import com.playerrenderer.config.Configs.PoseOffsetMethod;
+
+/**
+ * The numbers behind the doll's pose, kept free of Minecraft types so they can be unit tested against the 1.21 version.
+ */
+public final class PaperDollMath {
+    /** Eye height of a standing player. 1.7.10 and 1.21 agree on it. */
+    public static final double DEFAULT_EYE_HEIGHT = 1.62;
+    /** The 1.21 eye height while gliding (1.21 {@code Pose.FALL_FLYING}); Et Futurum's elytra copies the pose. */
+    public static final double FALL_FLYING_EYE_HEIGHT = 0.4;
+    /**
+     * How far a sneaking 1.7.10 player's head drops: {@code ModelBiped} moves the head pivot down one model pixel,
+     * and {@code RenderPlayer} scales the model by 0.9375.
+     */
+    public static final double SNEAK_HEAD_DROP = 1.0 / 16.0 * 0.9375;
+    /** {@code RenderPlayer} lowers every sneaking player other than the local one by this much. */
+    public static final double SNEAK_RENDER_DROP = 0.125;
+
+    private PaperDollMath() {
+    }
+
+    /** {@code MathHelper.wrapAngleTo180_float}, identical to 1.21's {@code Mth.wrapDegrees}. */
+    public static float wrapDegrees(float degrees) {
+        float f = degrees % 360.0F;
+        if (f >= 180.0F) f -= 360.0F;
+        if (f < -180.0F) f += 360.0F;
+        return f;
+    }
+
+    public static double clamp(double value, double min, double max) {
+        return value < min ? min : (value > max ? max : value);
+    }
+
+    public static float lerp(float delta, float start, float end) {
+        return start + delta * (end - start);
+    }
+
+    /** How far the elytra pose has tipped the body over, from 0 at take-off to 1 once gliding. */
+    public static float fallFlyingLeaning(float fallFlyingTicks) {
+        return (float) clamp(fallFlyingTicks * fallFlyingTicks / 100f, 0f, 1f);
+    }
+
+    /**
+     * The head, body and pitch the doll is posed with, computed exactly as the 1.21 version does.
+     *
+     * <p>Note that the head is clamped in absolute world yaw, not relative to the body: with a non-zero head range
+     * the head only follows the player while they face roughly south. That is how the 1.21 version behaves and it is kept.</p>
+     */
+    public static final class Rotations {
+        /**
+         * Whether head and body yaw are pinned; when false (UNLOCK) the entity keeps its own yaw and both fields
+         * below must be left alone, previous values included, or the interpolation between ticks is lost.
+         */
+        public final boolean locked;
+        /** Value written to both the current and the previous head yaw. */
+        public final float headYaw;
+        /** Value written to both the current and the previous body yaw. */
+        public final float bodyYaw;
+        /** Value written to both the current and the previous pitch. */
+        public final float pitch;
+
+        Rotations(boolean locked, float headYaw, float bodyYaw, float pitch) {
+            this.locked = locked;
+            this.headYaw = headYaw;
+            this.bodyYaw = bodyYaw;
+            this.pitch = pitch;
+        }
+    }
+
+    /**
+     * @param lock whether rotation mode is LOCK; UNLOCK leaves head and body yaw where the entity has them
+     */
+    public static Rotations rotations(float partialTicks,
+                                      float prevHeadYaw, float headYaw,
+                                      float prevBodyYaw, float bodyYaw,
+                                      float prevPitch, float pitch,
+                                      double cfgHeadYaw, double cfgHeadYawRange,
+                                      double cfgBodyYaw, double cfgBodyYawRange,
+                                      double cfgPitch, double cfgPitchRange,
+                                      boolean lock) {
+        final float headLerp = lerp(partialTicks, prevHeadYaw, headYaw);
+        final float headClamp = (float) clamp(headLerp, cfgHeadYaw - cfgHeadYawRange, cfgHeadYaw + cfgHeadYawRange);
+        final float bodyLerp = lerp(partialTicks, prevBodyYaw, bodyYaw);
+        final float diff = headLerp - bodyLerp;
+        final float bodyClamp = (float) clamp(wrapDegrees(headClamp - diff), cfgBodyYaw - cfgBodyYawRange, cfgBodyYaw + cfgBodyYawRange);
+        final float pitchClamp = (float) (clamp(lerp(partialTicks, prevPitch, pitch), -cfgPitchRange, cfgPitchRange) + cfgPitch);
+
+        return new Rotations(lock, 180 - headClamp, 180 - bodyClamp, pitchClamp);
+    }
+
+    /** What the renderer needs to know about the entity to place it; mirrors the 1.21 pose queries. */
+    public static final class PoseState {
+        public boolean fallFlying;
+        public float fallFlyingTicks;
+        public boolean sneaking;
+        /** Whether this is the local player, which {@code RenderPlayer} does not lower when sneaking. */
+        public boolean localPlayer;
+        /** Whether the entity is a player at all; other entities are aligned by their own eye height. */
+        public boolean player;
+        /** {@code Entity.getEyeHeight()} of a non-player entity. */
+        public double eyeHeight = DEFAULT_EYE_HEIGHT;
+    }
+
+    /**
+     * Vertical offset of the doll, in blocks, for the chosen method.
+     *
+     * <p>AUTO keeps the eyes where a standing player's eyes would be. The 1.21 version reads that off the eye height;
+     * a 1.7.10 player does not change eye height when sneaking, so the head drop of the sneaking model stands in
+     * for it. Swimming, crawling and the riptide spin do not exist in 1.7.10 and have no branch here.</p>
+     */
+    public static double poseOffsetY(PoseOffsetMethod method, PoseState s, double sneakOffsetY, double elytraOffsetY) {
+        if (method == PoseOffsetMethod.AUTO) {
+            if (s.fallFlying) {
+                return (DEFAULT_EYE_HEIGHT - FALL_FLYING_EYE_HEIGHT) * fallFlyingLeaning(s.fallFlyingTicks);
+            }
+            if (!s.player) {
+                return DEFAULT_EYE_HEIGHT - s.eyeHeight;
+            }
+            if (s.sneaking) {
+                return SNEAK_HEAD_DROP + (s.localPlayer ? 0 : SNEAK_RENDER_DROP);
+            }
+            return 0;
+        } else if (method == PoseOffsetMethod.MANUAL) {
+            if (s.fallFlying) {
+                return elytraOffsetY * fallFlyingLeaning(s.fallFlyingTicks);
+            } else if (s.sneaking) {
+                return sneakOffsetY;
+            }
+        }
+        return 0;
+    }
+}
