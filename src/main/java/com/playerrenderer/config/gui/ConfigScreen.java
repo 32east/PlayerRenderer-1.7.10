@@ -159,7 +159,7 @@ public class ConfigScreen extends GuiScreen {
         return CONFIGS.pauseGameOnConfigScreen.getValue();
     }
 
-    private ConfigList currentList() {
+    public ConfigList currentList() {
         return tabs.get(currentTab).list;
     }
 
@@ -226,7 +226,7 @@ public class ConfigScreen extends GuiScreen {
     }
 
     @Override
-    protected void mouseClicked(int mouseX, int mouseY, int button) {
+    public void mouseClicked(int mouseX, int mouseY, int button) {
         if (mouseY < TAB_BUTTON_HEIGHT) {
             for (int i = 0; i < tabs.size(); i++) {
                 Tab tab = tabs.get(i);
@@ -243,14 +243,14 @@ public class ConfigScreen extends GuiScreen {
     }
 
     @Override
-    protected void mouseMovedOrUp(int mouseX, int mouseY, int button) {
+    public void mouseMovedOrUp(int mouseX, int mouseY, int button) {
         if (button >= 0) {
             currentList().mouseReleased(mouseX, mouseY, button);
         }
     }
 
     @Override
-    protected void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
+    public void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
         currentList().mouseDragged(mouseX, mouseY, button);
     }
 
@@ -266,7 +266,7 @@ public class ConfigScreen extends GuiScreen {
     }
 
     @Override
-    protected void keyTyped(char typedChar, int keyCode) {
+    public void keyTyped(char typedChar, int keyCode) {
         if (currentList().keyTyped(typedChar, keyCode)) {
             return;
         }

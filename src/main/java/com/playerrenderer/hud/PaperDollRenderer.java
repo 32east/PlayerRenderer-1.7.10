@@ -6,6 +6,8 @@ import com.playerrenderer.config.Configs;
 import com.playerrenderer.config.Configs.PoseOffsetMethod;
 import com.playerrenderer.config.Configs.RotationMode;
 import com.playerrenderer.hud.DataBackup.DataBackupEntry;
+import cpw.mods.fml.common.eventhandler.EventPriority;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.relauncher.ReflectionHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -21,6 +23,7 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
+import net.minecraftforge.client.event.RenderLivingEvent;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -72,7 +75,10 @@ public class PaperDollRenderer {
     private final FloatBuffer lightBuffer = BufferUtils.createFloatBuffer(4);
     private final LastRender lastRender = new LastRender();
     private boolean rendering;
+    /** Set while a mirrored doll is drawn, whose triangles are wound clockwise on screen. */
+    private boolean mirroredWinding;
     private int failures;
+    private long renderCount;
 
     private PaperDollRenderer() {
     }
@@ -140,6 +146,11 @@ public class PaperDollRenderer {
         return failures;
     }
 
+    /** How many dolls have been drawn since the game started. */
+    public long getRenderCount() {
+        return renderCount;
+    }
+
     // --- the doll ------------------------------------------------------------------------------------------------
 
     /** The entity the doll shows: the local player, the named player, or what a spectator is watching. */
@@ -191,22 +202,14 @@ public class PaperDollRenderer {
         backup.save();
         try {
             transformEntity(targetEntity, partialTicks, poseOffsetMethod == PoseOffsetMethod.FORCE_STANDING);
+            // Forced standing has just taken the rider off its mount, so this is null then
             Entity vehicle = targetEntity.ridingEntity;
-
-            // A rider on a living mount takes its body yaw from the mount, so the mount's yaw is pinned even when it
-            // is not drawn; the 1.21 version only did it when drawing the mount, and the doll then spun with it
             if (vehicle instanceof EntityLivingBase) {
-                float yawLerped = vehicle.prevRotationYaw + (vehicle.rotationYaw - vehicle.prevRotationYaw) * partialTicks;
                 vehicleBackup = new DataBackup<>((EntityLivingBase) vehicle, LIVINGENTITY_BACKUP_ENTRIES);
                 vehicleBackup.save();
-                if (CONFIGS.renderVehicle.getValue()) {
-                    drawVehicle(targetEntity, vehicle, yawLerped, partialTicks, scaledWidth, scaledHeight, true);
-                } else {
-                    transformEntity((EntityLivingBase) vehicle, partialTicks, false);
-                }
-            } else if (vehicle != null && CONFIGS.renderVehicle.getValue()) {
-                float yawLerped = vehicle.prevRotationYaw + (vehicle.rotationYaw - vehicle.prevRotationYaw) * partialTicks;
-                drawVehicle(targetEntity, vehicle, yawLerped, partialTicks, scaledWidth, scaledHeight, false);
+            }
+            if (vehicle != null) {
+                drawVehicle(targetEntity, vehicle, partialTicks, resolution, CONFIGS.renderVehicle.getValue());
             }
 
             double poseOffsetY = getPoseOffsetY(targetEntity, poseOffsetMethod);
@@ -219,10 +222,12 @@ public class PaperDollRenderer {
                     CONFIGS.size.getValue() * scaledHeight,
                     CONFIGS.mirrored.getValue(),
                     0, targetEntity.yOffset + poseOffsetY, 0,
+                    CONFIGS.rotationMode.getValue() == RotationMode.UNLOCK ? targetEntity.rotationYaw : 0.0F,
                     CONFIGS.lightDegree.getValue(),
                     partialTicks, resolution);
 
             lastRender.drawn = true;
+            renderCount++;
             lastRender.target = targetEntity;
             lastRender.posX = CONFIGS.offsetX.getValue() * scaledWidth;
             lastRender.posY = CONFIGS.offsetY.getValue() * scaledHeight;
@@ -237,29 +242,61 @@ public class PaperDollRenderer {
         }
     }
 
-    private void drawVehicle(EntityLivingBase target, Entity vehicle, float yawLerped, float partialTicks,
-                             int scaledWidth, int scaledHeight, boolean living) {
-        if (CONFIGS.poseOffsetMethod.getValue() == PoseOffsetMethod.FORCE_STANDING) return;
-        if (living) {
-            transformEntity((EntityLivingBase) vehicle, partialTicks, false);
+    /**
+     * Poses the mount and, if asked, draws it under the rider.
+     *
+     * <p>A rider on a living mount takes its body yaw from the mount, so a living mount is posed even when it is
+     * not drawn; the 1.21 version only posed it when drawing it, and the locked doll then spun with the mount.</p>
+     *
+     * <p>Where the mount sits relative to the rider is turned from world space into the doll's frame. When the doll
+     * is locked, that turn is whatever brings the mount's heading to the heading it is drawn with (the 1.21 version
+     * turned by the mount's yaw alone, which leaves it facing the other way; no 1.21 mount seats its rider off
+     * centre, so nobody saw it). A 1.7.10 boat does seat its rider 0.4 blocks forward, and points along
+     * (cos yaw, sin yaw) rather than an entity's usual heading, so it gets its own case.</p>
+     */
+    private void drawVehicle(EntityLivingBase target, Entity vehicle, float partialTicks, ScaledResolution resolution, boolean draw) {
+        final boolean lock = CONFIGS.rotationMode.getValue() == RotationMode.LOCK;
+        final float vehicleYaw = vehicle.prevRotationYaw + (vehicle.rotationYaw - vehicle.prevRotationYaw) * partialTicks;
+        double turn;
+        float renderYaw;
+        if (vehicle instanceof EntityLivingBase) {
+            EntityLivingBase mount = (EntityLivingBase) vehicle;
+            float worldBody = PaperDollMath.lerp(partialTicks, mount.prevRenderYawOffset, mount.renderYawOffset);
+            transformEntity(mount, partialTicks, false);
+            turn = lock ? worldBody - mount.renderYawOffset : 0;
+            renderYaw = lock ? 0 : vehicleYaw;
+        } else if (vehicle instanceof EntityBoat) {
+            // The rider's body yaw is already pinned here; the boat is drawn pointing the same way
+            turn = lock ? (vehicleYaw - 90) - target.renderYawOffset : 0;
+            renderYaw = lock ? target.renderYawOffset + 90 : vehicleYaw;
+        } else {
+            // Minecarts take their heading from the rails, whatever they are told; left as the 1.21 version had it
+            turn = lock ? vehicleYaw : 0;
+            renderYaw = lock ? 0 : vehicleYaw;
         }
-        // Where the mount is relative to the rider, turned into the frame the doll is drawn in
+        if (!draw) return;
+
         double dx = lerp(partialTicks, vehicle.lastTickPosX, vehicle.posX) - lerp(partialTicks, target.lastTickPosX, target.posX);
         double dy = lerp(partialTicks, vehicle.lastTickPosY, vehicle.posY) - lerp(partialTicks, target.lastTickPosY, target.posY);
         double dz = lerp(partialTicks, vehicle.lastTickPosZ, vehicle.posZ) - lerp(partialTicks, target.lastTickPosZ, target.posZ);
-        double yaw = Math.toRadians(yawLerped);
-        double cos = Math.cos(yaw), sin = Math.sin(yaw);
+        // Vec3.rotateAroundY: turning by an entity's yaw brings its heading to yaw 0
+        double a = Math.toRadians(turn);
+        double cos = Math.cos(a), sin = Math.sin(a);
         double rx = dx * cos + dz * sin;
         double rz = dz * cos - dx * sin;
         lastRender.vehicle = vehicle;
+        lastRender.vehicleOffsetX = rx;
+        lastRender.vehicleOffsetZ = rz;
+        int scaledWidth = resolution.getScaledWidth(), scaledHeight = resolution.getScaledHeight();
         performRendering(vehicle,
                 CONFIGS.offsetX.getValue() * scaledWidth,
                 CONFIGS.offsetY.getValue() * scaledHeight,
                 CONFIGS.size.getValue() * scaledHeight,
                 CONFIGS.mirrored.getValue(),
                 rx, dy + target.yOffset, rz,
+                renderYaw,
                 CONFIGS.lightDegree.getValue(),
-                partialTicks, new ScaledResolution(minecraft, minecraft.displayWidth, minecraft.displayHeight));
+                partialTicks, resolution);
     }
 
     private static double lerp(float delta, double start, double end) {
@@ -347,7 +384,7 @@ public class PaperDollRenderer {
     }
 
     private void performRendering(Entity targetEntity, double posX, double posY, double size, boolean mirror,
-                                  double offsetX, double offsetY, double offsetZ, double lightDegree,
+                                  double offsetX, double offsetY, double offsetZ, float renderYaw, double lightDegree,
                                   float partialTicks, ScaledResolution resolution) {
         RenderManager renderManager = RenderManager.instance;
         Render render = renderManager.getEntityRenderObject(targetEntity);
@@ -383,6 +420,7 @@ public class PaperDollRenderer {
             GL11.glEnable(GL12.GL_RESCALE_NORMAL);
             // A mirrored doll has its triangles wound the other way round; whatever culls must know that
             GL11.glFrontFace(mirror ? GL11.GL_CW : GL11.GL_CCW);
+            mirroredWinding = mirror;
 
             // 1.21: model-view scale(m, 1, -1) and rotateY(light + 180), pose stack rotateY(-light - 180) first.
             // Geometry sees the two rotations cancel; the lights are set in between, so only they turn.
@@ -398,9 +436,6 @@ public class PaperDollRenderer {
             GL11.glRotated(rotationX, 1, 0, 0);
             GL11.glRotated(rotationY, 0, 1, 0);
             GL11.glRotated(CONFIGS.rotationZ.getValue(), 0, 0, 1);
-            if (targetEntity instanceof EntityBoat) {
-                GL11.glRotatef(180.0F, 0.0F, 1.0F, 0.0F);
-            }
 
             // Name tags and other billboards face the screen rather than the world camera
             renderManager.playerViewY = (float) (mirror ? rotationY + 180 : rotationY);
@@ -414,17 +449,17 @@ public class PaperDollRenderer {
                 minecraft.entityRenderer.disableLightmap(partialTicks);
             }
 
-            final float rotationYaw = CONFIGS.rotationMode.getValue() == RotationMode.UNLOCK ? targetEntity.rotationYaw : 0.0F;
             // doRender, not RenderManager.renderEntityWithPosYaw: that one also casts the shadow onto whatever blocks
             // are under the real player, sets the entity on fire and draws F3+B hitboxes, all of which the 1.21
-            // version switches off for the doll
-            render.doRender(targetEntity, offsetX, offsetY, offsetZ, rotationYaw, partialTicks);
+            // version switches off for the doll. The yaw only matters to renderers of things that are not alive.
+            render.doRender(targetEntity, offsetX, offsetY, offsetZ, renderYaw, partialTicks);
         } catch (Throwable t) {
             // A doll is not worth a crash. Mod layers on the player renderer do not always expect a GUI context.
             if (failures++ < 3) {
                 ModInfo.LOGGER.error("Could not render the paper doll for " + targetEntity, t);
             }
         } finally {
+            mirroredWinding = false;
             RenderHelper.disableStandardItemLighting();
             GL11.glDisable(GL12.GL_RESCALE_NORMAL);
             GL11.glFrontFace(GL11.GL_CCW);
@@ -454,12 +489,29 @@ public class PaperDollRenderer {
         }
     }
 
+    /**
+     * Name tags. The doll turns the tag to face the screen and keeps its text the right way round even when the doll
+     * is mirrored, so the tag is the one thing in a mirrored doll that is wound counter-clockwise; vanilla draws it
+     * with culling back on, and with the doll's clockwise front face it would vanish. The Specials events bracket
+     * exactly the tag drawing, so the winding is switched back for the tag alone.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onNameTagPre(RenderLivingEvent.Specials.Pre event) {
+        if (rendering && mirroredWinding) GL11.glFrontFace(GL11.GL_CCW);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onNameTagPost(RenderLivingEvent.Specials.Post event) {
+        if (rendering && mirroredWinding) GL11.glFrontFace(GL11.GL_CW);
+    }
+
     /** What the last call drew, for the in-game test. */
     public static final class LastRender {
         public boolean drawn;
         public Entity target;
         public Entity vehicle;
         public double posX, posY, size, poseOffsetY;
+        public double vehicleOffsetX, vehicleOffsetZ;
         public float headYaw, bodyYaw, pitch;
     }
 }

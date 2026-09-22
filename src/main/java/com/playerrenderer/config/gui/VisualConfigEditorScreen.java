@@ -51,20 +51,20 @@ public class VisualConfigEditorScreen extends GuiScreen {
     }
 
     @Override
-    protected void keyTyped(char typedChar, int keyCode) {
+    public void keyTyped(char typedChar, int keyCode) {
         if (keyCode == org.lwjgl.input.Keyboard.KEY_ESCAPE) {
             close();
         }
     }
 
     @Override
-    protected void mouseClicked(int mouseX, int mouseY, int button) {
+    public void mouseClicked(int mouseX, int mouseY, int button) {
         lastMouseX = mouseX;
         lastMouseY = mouseY;
     }
 
     @Override
-    protected void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
+    public void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
         drag(button, mouseX - lastMouseX, mouseY - lastMouseY);
         lastMouseX = mouseX;
         lastMouseY = mouseY;

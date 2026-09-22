@@ -2,6 +2,7 @@ package com.playerrenderer;
 
 import com.playerrenderer.debug.AutoTest;
 import com.playerrenderer.handler.EventHandler;
+import com.playerrenderer.hud.PaperDollRenderer;
 import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.FMLCommonHandler;
 import net.minecraft.client.settings.KeyBinding;
@@ -28,6 +29,7 @@ public final class ClientSetup {
         EventHandler handler = new EventHandler();
         MinecraftForge.EVENT_BUS.register(handler);
         FMLCommonHandler.instance().bus().register(handler);
+        MinecraftForge.EVENT_BUS.register(PaperDollRenderer.getInstance());
 
         if (AutoTest.ENABLED) {
             AutoTest test = new AutoTest();

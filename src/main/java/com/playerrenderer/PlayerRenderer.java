@@ -24,6 +24,11 @@ public final class PlayerRenderer {
         return configPersistence;
     }
 
+    /** Points loading and saving at another file; the in-game test uses it to keep the real settings untouched. */
+    public static void setConfigPersistence(ConfigPersistence persistence) {
+        configPersistence = persistence;
+    }
+
     /** Writes the current settings to disk. */
     public static void saveConfig() {
         if (configPersistence != null) {
