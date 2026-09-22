@@ -100,6 +100,10 @@ public class AutoTest {
 
     private File configFile;
     private ConfigPersistence realPersistence;
+    /** The player's own video settings, put back before quitting in case anything writes options.txt. */
+    private int savedGuiScale = -1, savedThirdPerson;
+    private float savedFov;
+    private boolean savedPauseOnLostFocus = true;
     private EntityOtherPlayerMP dummy;
     private static final int DUMMY_ID = -424242;
 
@@ -689,6 +693,10 @@ public class AutoTest {
             note("dismissing " + mc.currentScreen.getClass().getName());
             mc.displayGuiScreen(null);
         }
+        savedGuiScale = mc.gameSettings.guiScale;
+        savedThirdPerson = mc.gameSettings.thirdPersonView;
+        savedFov = mc.gameSettings.fovSetting;
+        savedPauseOnLostFocus = mc.gameSettings.pauseOnLostFocus;
         mc.gameSettings.pauseOnLostFocus = false;
         mc.gameSettings.thirdPersonView = 0;
         mc.gameSettings.hideGUI = false;
@@ -715,6 +723,8 @@ public class AutoTest {
         setTime(6000);
         EntityPlayerMP player = serverPlayer();
         if (player != null) {
+            // A world kept from an earlier run may have left the player in another game mode
+            player.setGameType(WorldSettings.GameType.CREATIVE);
             player.capabilities.isFlying = false;
             player.sendPlayerAbilities();
             player.setPositionAndUpdate(0.5, player.worldObj.getTopSolidOrLiquidBlock(0, 0) + 0.1, 0.5);
@@ -1459,6 +1469,15 @@ public class AutoTest {
             PlayerRenderer.setConfigPersistence(realPersistence);
             CONFIGS.resetAll();
             realPersistence.load(CONFIGS.getOptions());
+        }
+        if (configFile != null) configFile.delete();
+        if (savedGuiScale >= 0) {
+            mc.gameSettings.guiScale = savedGuiScale;
+            mc.gameSettings.thirdPersonView = savedThirdPerson;
+            mc.gameSettings.fovSetting = savedFov;
+            mc.gameSettings.pauseOnLostFocus = savedPauseOnLostFocus;
+            mc.gameSettings.hideGUI = false;
+            mc.gameSettings.showDebugInfo = false;
         }
         ModInfo.LOGGER.info("[autotest] done, shutting down");
         mc.shutdown();
