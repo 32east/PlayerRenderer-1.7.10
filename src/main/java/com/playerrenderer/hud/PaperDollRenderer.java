@@ -79,7 +79,10 @@ public class PaperDollRenderer {
     private final Minecraft minecraft = Minecraft.getMinecraft();
     private final FloatBuffer lightBuffer = BufferUtils.createFloatBuffer(4);
     private final LastRender lastRender = new LastRender();
-    /** Where each drawn entity's doll rests, following its body with a delay; see PaperDollMath.rotations. */
+    /**
+     * Where each drawn entity's doll rests in Look Around, following its body with a delay; see PaperDollMath.rotations.
+     * Kept up in every mode, so switching to Look Around does not swing the doll round.
+     */
     private final Map<Entity, Anchor> anchors = new WeakHashMap<>();
     private boolean rendering;
     /** Set while a mirrored doll is drawn, whose triangles are wound clockwise on screen. */
@@ -296,12 +299,17 @@ public class PaperDollRenderer {
      * <p>Where the mount sits relative to the rider is turned from world space into the doll's frame. When the doll
      * is locked, that turn is whatever brings the mount's heading to the heading it is drawn with (the 1.21 version
      * turned by the mount's yaw alone, which leaves it facing the other way; no 1.21 mount seats its rider off
-     * centre, so nobody saw it). A 1.7.10 boat does seat its rider 0.4 blocks forward, and points along
-     * (cos yaw, sin yaw) rather than an entity's usual heading, so it gets its own case.</p>
+     * centre, so nobody saw it). Boats get the same treatment through their heading: the 1.7.10 boat seats its rider
+     * 0.4 blocks forward and points along (cos yaw, sin yaw), 90 degrees off an entity's usual heading; Et Futurum's
+     * 1.9-style boat points the usual way and seats a lone rider in the middle.</p>
      */
     private void drawVehicle(EntityLivingBase target, Entity vehicle, float partialTicks, ScaledResolution resolution, boolean draw) {
-        final boolean lock = CONFIGS.rotationMode.getValue() == RotationMode.LOCK;
+        // Look Around pins the yaws as Lock does
+        final boolean lock = CONFIGS.rotationMode.getValue() != RotationMode.UNLOCK;
+        Entity seatBoat = EtFuturumCompat.boatOfSeat(vehicle);
+        if (seatBoat != null) vehicle = seatBoat;
         final float vehicleYaw = vehicle.prevRotationYaw + (vehicle.rotationYaw - vehicle.prevRotationYaw) * partialTicks;
+        final float boatHeading = vehicle instanceof EntityBoat ? -90 : (EtFuturumCompat.isNewBoat(vehicle) ? 0 : Float.NaN);
         double turn;
         float renderYaw;
         if (vehicle instanceof EntityLivingBase) {
@@ -310,10 +318,10 @@ public class PaperDollRenderer {
             transformEntity(mount, partialTicks, false);
             turn = lock ? worldBody - mount.renderYawOffset : 0;
             renderYaw = lock ? 0 : vehicleYaw;
-        } else if (vehicle instanceof EntityBoat) {
+        } else if (!Float.isNaN(boatHeading)) {
             // The rider's body yaw is already pinned here; the boat is drawn pointing the same way
-            turn = lock ? (vehicleYaw - 90) - target.renderYawOffset : 0;
-            renderYaw = lock ? target.renderYawOffset + 90 : vehicleYaw;
+            turn = lock ? (vehicleYaw + boatHeading) - target.renderYawOffset : 0;
+            renderYaw = lock ? target.renderYawOffset - boatHeading : vehicleYaw;
         } else {
             // Minecarts take their heading from the rails, whatever they are told; left as the 1.21 version had it
             turn = lock ? vehicleYaw : 0;
@@ -385,7 +393,7 @@ public class PaperDollRenderer {
                 CONFIGS.headYaw.getValue(), CONFIGS.headYawRange.getValue(),
                 CONFIGS.bodyYaw.getValue(), CONFIGS.bodyYawRange.getValue(),
                 CONFIGS.pitch.getValue(), CONFIGS.pitchRange.getValue(),
-                CONFIGS.rotationMode.getValue() == RotationMode.LOCK,
+                CONFIGS.rotationMode.getValue(),
                 anchorFor(targetEntity, bodyLerp), CONFIGS.mirrored.getValue());
         if (rotations.locked) {
             targetEntity.rotationYawHead = targetEntity.prevRotationYawHead = rotations.headYaw;

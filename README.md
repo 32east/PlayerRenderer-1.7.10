@@ -9,7 +9,7 @@ when it shows are all configurable, in a settings screen or by dragging it aroun
 | | |
 |---|---|
 | Paper doll on the HUD | position and size as a share of the screen, X/Y/Z rotation, mirroring, four corner presets |
-| Turning | *Lock*: the doll faces you, its head follows where you look and its shoulders follow a little; *Unlock*: it turns with you in the world |
+| Turning | *Lock*: the doll always faces you and only tilts its head up and down; *Look Around*: it faces you, its head follows where you look and its shoulders follow a little; *Unlock*: it turns with you in the world |
 | Postures | sneaking, riding (the mount is drawn too), Et Futurum Requiem's elytra; *Auto*, *Manual*, *Force standing* or no offset |
 | Details | hurt flash, arm swing, world light with a minimum, light direction, name tags of other players |
 | Visibility | toggle key (F8), hide under F3, hide while a screen is open, show only while sprinting/sneaking/flying/riding |
@@ -52,7 +52,8 @@ The version comes from the git tag; with commits after the tag the jar name carr
   mirror image, looking around, pitch limits, sneaking offsets, hurt flash, arm swing, sleeping, night light, a pig
   and a boat under the rider (and hiding part of it), another player's name tag, the GL state left behind, and a
   layer that throws. It also clicks through the settings screen and the visual editor, presses the keys, and saves
-  screenshots to `run/client/screenshots`. Results: `run/client/playerrenderer-autotest.txt`.
+  screenshots to `run/client/screenshots`. Results: `run/client/playerrenderer-autotest.txt`. When it is done the
+  game stays open, and quits by itself after a minute without any input.
   `-PautotestScenario=boat` runs a short look at a rider in a boat instead of the whole suite.
 - **In the real pack**: `python scripts/launch_gtnh.py -Dplayerrenderer.autotest=true -Dplayerrenderer.autotest.menuWait=300`
   runs the same test inside the installed GT New Horizons (world `prtest`). It keeps the pack's own settings: the

@@ -69,12 +69,14 @@ import static com.playerrenderer.PlayerRenderer.CONFIGS;
 /**
  * Scripted in-game test. Boots a flat world, then checks the doll by rendering it on its own into an offscreen
  * framebuffer and measuring the pixels: where it lands, how big it is, that the mirrored doll is the exact mirror
- * image, that locked rotation ignores where the player looks, sneaking, hurting, night light, mounts, other players,
+ * image, that Lock ignores where the player looks and Look Around follows it, sneaking, hurting, night light, mounts,
+ * other players,
  * the screens and the key bindings, the GL state left behind, and what happens when another mod's layer throws.
  *
  * <p>Enabled with {@code -Dplayerrenderer.autotest=true} ({@code ./gradlew runClient -Pautotest}). Results go to the
  * log as {@code [autotest] PASS/FAIL} lines and to {@code playerrenderer-autotest.txt}; screenshots and doll
- * captures go to {@code screenshots/}. The game quits when done. Settings are redirected to a scratch file, so the
+ * captures go to {@code screenshots/}. Afterwards the game stays open and quits by itself only after a minute
+ * without any input ({@code -Dplayerrenderer.autotest.idleExitSeconds}). Settings are redirected to a scratch file, so the
  * real {@code config/playerrenderer.json} is not touched.</p>
  */
 public class AutoTest {
@@ -82,6 +84,8 @@ public class AutoTest {
     /** How long to wait at the menu before creating the world; big packs need longer. */
     private static final int MENU_WAIT = Integer.getInteger("playerrenderer.autotest.menuWait", 40);
     private static final String WORLD = System.getProperty("playerrenderer.autotest.world", "prtest");
+    /** After the run the game stays open, and quits once nobody has touched it for this long. */
+    private static final long IDLE_EXIT_MS = Long.getLong("playerrenderer.autotest.idleExitSeconds", 60) * 1000;
     /** Window size for comparable shots; GUI scale 2 makes the GUI 640x360. */
     private static final int WIDTH = 1280, HEIGHT = 720, GUI_SCALE = 2;
     private static final int STEP_TIMEOUT = 600;
@@ -167,10 +171,57 @@ public class AutoTest {
 
     private boolean waitingForStep;
     private int waitedInStep;
+    private long framesRendered;
+    private long framesAtStepEnd;
+    private static final int MIN_FRAMES_BETWEEN_STEPS = 2;
+
+    private boolean idleWatch;
+    private long lastActivity;
+    private String lastFingerprint = "";
+
+    /** Everything a person at the keyboard changes: where the player is and looks, screens, keys, mouse. */
+    private String activityFingerprint() {
+        StringBuilder sb = new StringBuilder();
+        if (mc.thePlayer != null) {
+            sb.append(Math.round(mc.thePlayer.rotationYaw * 10)).append(',')
+                    .append(Math.round(mc.thePlayer.rotationPitch * 10)).append(',')
+                    .append(Math.round(mc.thePlayer.posX * 10)).append(',')
+                    .append(Math.round(mc.thePlayer.posY * 10)).append(',')
+                    .append(Math.round(mc.thePlayer.posZ * 10)).append(';');
+        }
+        sb.append(mc.currentScreen == null ? "-" : mc.currentScreen.getClass().getName()).append(';');
+        for (int key = 1; key < Keyboard.KEYBOARD_SIZE; key++) {
+            if (Keyboard.isKeyDown(key)) sb.append('k').append(key);
+        }
+        for (int button = 0; button < org.lwjgl.input.Mouse.getButtonCount(); button++) {
+            if (org.lwjgl.input.Mouse.isButtonDown(button)) sb.append('b').append(button);
+        }
+        sb.append(';').append(org.lwjgl.input.Mouse.getX()).append(',').append(org.lwjgl.input.Mouse.getY());
+        return sb.toString();
+    }
+
+    /** Quits once the game has been left alone for {@link #IDLE_EXIT_MS}; any input starts the minute again. */
+    private void watchIdle() {
+        long now = System.currentTimeMillis();
+        String fingerprint = activityFingerprint();
+        if (!fingerprint.equals(lastFingerprint)) {
+            lastFingerprint = fingerprint;
+            lastActivity = now;
+        } else if (now - lastActivity >= IDLE_EXIT_MS) {
+            idleWatch = false;
+            ModInfo.LOGGER.info("[autotest] left alone for " + IDLE_EXIT_MS / 1000 + " s, shutting down");
+            mc.shutdown();
+        }
+    }
 
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || stepIndex >= steps.size()) return;
+        if (event.phase != TickEvent.Phase.END) return;
+        if (idleWatch) {
+            watchIdle();
+            return;
+        }
+        if (stepIndex >= steps.size()) return;
         ticks++;
         if (!started) {
             started = true;
@@ -179,7 +230,7 @@ public class AutoTest {
         }
         Step step = steps.get(stepIndex);
         if (!waitingForStep) {
-            if (ticks < step.wait) return;
+            if (ticks < step.wait || framesRendered - framesAtStepEnd < MIN_FRAMES_BETWEEN_STEPS) return;
             try {
                 step.action.run();
             } catch (Throwable t) {
@@ -208,11 +259,13 @@ public class AutoTest {
         }
         stepIndex++;
         ticks = 0;
+        framesAtStepEnd = framesRendered;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onRenderTick(TickEvent.RenderTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
+        framesRendered++;
         if (countFrames && mc.theWorld != null && mc.currentScreen == null) frames++;
         Consumer<Float> probe = pendingProbe;
         if (probe == null || mc.theWorld == null || mc.thePlayer == null) return;
@@ -460,9 +513,9 @@ public class AutoTest {
         probe("mirror image", 2, this::probeMirror);
         probe("size and offset", 2, this::probeSizeOffset);
         probe("rotation Y turns the doll", 2, this::probeRotationY);
-        probe("lock ignores where the player faces", 2, this::probeLock);
+        probe("lock ignores where the player faces and looks", 2, this::probeLock);
         probe("pitch range", 2, this::probePitch);
-        probe("looking around turns the doll", 2, this::probeHeadRange);
+        probe("look around turns the doll", 2, this::probeLookAround);
         probe("hurt flash", 2, this::probeHurt);
         probe("hand swing", 2, this::probeSwing);
         probe("sneaking and posture offsets", 2, this::probeSneak);
@@ -536,7 +589,7 @@ public class AutoTest {
         step("riding shot", 2, () -> shot("hud-riding-pig"));
         step("mount a boat", 2, this::mountBoat);
         stepUntil("in the boat", 1, () -> {
-        }, () -> mc.thePlayer.ridingEntity instanceof EntityBoat);
+        }, () -> isBoat(mc.thePlayer.ridingEntity));
         probe("riding a boat", 10, this::probeBoat);
         step("boat shot", 2, () -> shot("hud-boat"));
         step("dismount", 2, this::dismount);
@@ -649,7 +702,7 @@ public class AutoTest {
     private void buildBoatScenario() {
         step("mount a boat", 2, this::mountBoat);
         stepUntil("in the boat", 1, () -> {
-        }, () -> mc.thePlayer.ridingEntity instanceof EntityBoat);
+        }, () -> isBoat(mc.thePlayer.ridingEntity));
         step("face the bow", 20, () -> {
             // Look along the boat, the way a rowing player sits
             float yaw = mc.thePlayer.ridingEntity.rotationYaw - 90;
@@ -725,6 +778,8 @@ public class AutoTest {
         if (player != null) {
             // A world kept from an earlier run may have left the player in another game mode
             player.setGameType(WorldSettings.GameType.CREATIVE);
+            player.inventory.clearInventory(null, -1);
+            player.inventoryContainer.detectAndSendChanges();
             player.capabilities.isFlying = false;
             player.sendPlayerAbilities();
             player.setPositionAndUpdate(0.5, player.worldObj.getTopSolidOrLiquidBlock(0, 0) + 0.1, 0.5);
@@ -842,15 +897,20 @@ public class AutoTest {
         DollImage b = capture(pt);
         check(DollImage.mismatch(a, b, 0) == 0, "locked: at rest the doll faces the viewer whatever the world yaw",
                 String.format("%.4f", DollImage.mismatch(a, b, 0)));
-        // Same neck twist of 35 degrees, facing south and facing north-east: the same doll
+        // Neither looking aside nor a body that has just swung round turns it; the yaw ranges, 60 and 25 by
+        // default, are Look Around's and change nothing here
         holdStill(0);
-        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 35;
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 40;
         DollImage c = capture(pt);
-        holdStill(-135);
-        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = -100;
+        mc.thePlayer.renderYawOffset = mc.thePlayer.prevRenderYawOffset = 50;
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 75;
         DollImage d = capture(pt);
-        check(DollImage.mismatch(c, d, 0) == 0, "locked: only the turn relative to the body shows",
-                String.format("%.4f", DollImage.mismatch(c, d, 0)));
+        check(DollImage.mismatch(a, c, 0) == 0 && DollImage.mismatch(a, d, 0) == 0,
+                "locked: looking aside or turning does not turn the doll",
+                String.format("%.4f / %.4f", DollImage.mismatch(a, c, 0), DollImage.mismatch(a, d, 0)));
+        PaperDollRenderer.LastRender lr = renderer.getLastRender();
+        check(Math.abs(lr.headYaw - 187.5) < 0.01 && Math.abs(lr.bodyYaw - 180) < 0.01,
+                "locked: head and body stay at their configured yaws", "head=" + lr.headYaw + " body=" + lr.bodyYaw);
 
         CONFIGS.rotationMode.setValue(Configs.RotationMode.UNLOCK);
         holdStill(0);
@@ -880,11 +940,15 @@ public class AutoTest {
         holdStill(0);
     }
 
-    private void probeHeadRange(float pt) {
+    private void probeLookAround(float pt) {
         CONFIGS.resetAll();
+        CONFIGS.rotationMode.setValue(Configs.RotationMode.LOOK_AROUND);
         holdStill(0);
         DollImage rest = capture(pt);
         saveCapture(rest, "look-rest");
+        CONFIGS.rotationMode.setValue(Configs.RotationMode.LOCK);
+        check(DollImage.mismatch(rest, capture(pt), 0) == 0, "at rest a Look Around doll stands as a locked one", "");
+        CONFIGS.rotationMode.setValue(Configs.RotationMode.LOOK_AROUND);
         mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = -40;
         saveCapture(capture(pt), "look-left");
         mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 75;
@@ -911,15 +975,18 @@ public class AutoTest {
         }
         mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 0;
 
-        // Ranges of 0: the motionless doll of the 1.21 defaults
+        // Ranges of 0 make it as still as Lock
         CONFIGS.mirrored.setValue(true);
         CONFIGS.headYawRange.setValue(0.0);
         CONFIGS.bodyYawRange.setValue(0.0);
-        DollImage still = capture(pt);
-        check(DollImage.mismatch(rest, still, 0) == 0, "yaw ranges of 0 keep the doll still", "");
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 40;
+        DollImage zero = capture(pt);
+        mc.thePlayer.rotationYawHead = mc.thePlayer.prevRotationYawHead = 0;
+        check(DollImage.mismatch(rest, zero, 0) == 0, "yaw ranges of 0 keep a Look Around doll still", "");
 
         // A body swinging round shows before the doll catches up with it
         CONFIGS.resetAll();
+        CONFIGS.rotationMode.setValue(Configs.RotationMode.LOOK_AROUND);
         holdStill(0);
         capture(pt);
         mc.thePlayer.renderYawOffset = mc.thePlayer.prevRenderYawOffset = 50;
@@ -1130,14 +1197,19 @@ public class AutoTest {
         // The whole pig turns, head and body; turning only its body would be the pig looking aside
         EntityPig mount = (EntityPig) pig;
         float body = mount.renderYawOffset, head = mount.rotationYawHead;
-        mount.renderYawOffset = mount.prevRenderYawOffset = body + 90;
-        mount.rotationYawHead = mount.prevRotationYawHead = head + 90;
+        for (Configs.RotationMode mode : new Configs.RotationMode[]{Configs.RotationMode.LOCK, Configs.RotationMode.LOOK_AROUND}) {
+            CONFIGS.rotationMode.setValue(mode);
+            renderer.settle();
+            DollImage before = capture(pt);
+            mount.renderYawOffset = mount.prevRenderYawOffset = body + 90;
+            mount.rotationYawHead = mount.prevRotationYawHead = head + 90;
+            renderer.settle();
+            DollImage turned = capture(pt);
+            mount.renderYawOffset = mount.prevRenderYawOffset = body;
+            mount.rotationYawHead = mount.prevRotationYawHead = head;
+            check(DollImage.mismatch(before, turned, 0) == 0, "a settled mount does not spin the rider (" + mode + ")", "");
+        }
         renderer.settle();
-        DollImage turned = capture(pt);
-        mount.renderYawOffset = mount.prevRenderYawOffset = body;
-        mount.rotationYawHead = mount.prevRotationYawHead = head;
-        renderer.settle();
-        check(DollImage.mismatch(riderOnly, turned, 0) == 0, "a settled mount does not spin the locked rider", "");
         CONFIGS.resetAll();
     }
 
@@ -1148,9 +1220,24 @@ public class AutoTest {
             player.mountEntity(null);
             old.setDead();
         }
-        EntityBoat boat = new EntityBoat(player.worldObj, player.posX, player.posY, player.posZ + 2);
+        Entity boat = null;
+        if (cpw.mods.fml.common.Loader.isModLoaded("etfuturum")) {
+            try {
+                boat = (Entity) Class.forName("ganymedes01.etfuturum.entities.EntityNewBoat")
+                        .getConstructor(net.minecraft.world.World.class, double.class, double.class, double.class)
+                        .newInstance(player.worldObj, player.posX, player.posY, player.posZ + 2);
+            } catch (Throwable t) {
+                note("could not make an Et Futurum boat: " + t);
+            }
+        }
+        if (boat == null) boat = new EntityBoat(player.worldObj, player.posX, player.posY, player.posZ + 2);
         player.worldObj.spawnEntityInWorld(boat);
-        player.mountEntity(boat);
+        note("boat " + boat.getClass().getName());
+        boat.interactFirst(player);
+    }
+
+    private static boolean isBoat(Entity entity) {
+        return entity instanceof EntityBoat || EtFuturumCompat.isNewBoat(entity);
     }
 
     private void probeBoat(float pt) {
@@ -1158,11 +1245,13 @@ public class AutoTest {
         DollImage boat = capture(pt);
         saveCapture(boat, "boat");
         PaperDollRenderer.LastRender lr = renderer.getLastRender();
-        check(lr.vehicle instanceof EntityBoat && boat.bbox() != null, "a boat renders under the rider", "");
-        // 1.7.10 seats the rider 0.4 forward of the boat's centre; locked, that has to come out straight behind the doll
-        check(Math.abs(lr.vehicleOffsetX) < 0.02 && Math.abs(lr.vehicleOffsetZ - 0.4) < 0.02,
+        check(isBoat(lr.vehicle) && boat.bbox() != null, "a boat renders under the rider", String.valueOf(lr.vehicle));
+        // 1.7.10 seats the rider 0.4 forward of the boat's centre, Et Futurum's boat in the middle; locked, the
+        // centre has to come out straight behind the doll
+        double expectedZ = lr.vehicle instanceof EntityBoat ? 0.4 : 0.0;
+        check(Math.abs(lr.vehicleOffsetX) < 0.02 && Math.abs(lr.vehicleOffsetZ - expectedZ) < 0.02,
                 "the boat lines up behind the locked rider",
-                String.format("offset x=%.3f z=%.3f", lr.vehicleOffsetX, lr.vehicleOffsetZ));
+                String.format("offset x=%.3f z=%.3f (expected z=%.1f)", lr.vehicleOffsetX, lr.vehicleOffsetZ, expectedZ));
         CONFIGS.renderVehicle.setValue(false);
         DollImage riderOnly = capture(pt);
         CONFIGS.renderVehicle.setValue(true);
@@ -1316,9 +1405,15 @@ public class AutoTest {
 
         ConfigWidgetRegistry.ConfigEntry mode = (ConfigWidgetRegistry.ConfigEntry) entryFor(screen, CONFIGS.rotationMode);
         click(screen, mode.widget, 0.5);
-        check(CONFIGS.rotationMode.getValue() == Configs.RotationMode.UNLOCK, "the cycle button steps through the enum", "");
+        check(CONFIGS.rotationMode.getValue() == Configs.RotationMode.LOOK_AROUND, "the cycle button steps through the enum", "");
+        String label = ((ConfigButton) mode.widget).message;
+        String labelKey = ConfigWidgetRegistry.enumKey(Configs.RotationMode.LOOK_AROUND);
+        check(label.equals(net.minecraft.client.resources.I18n.format(labelKey)) && !label.equals(labelKey),
+                "the new mode shows its translated name", label);
         click(screen, mode.widget, 0.5);
-        check(CONFIGS.rotationMode.getValue() == Configs.RotationMode.LOCK, "and wraps around", "");
+        check(CONFIGS.rotationMode.getValue() == Configs.RotationMode.UNLOCK, "and wraps around", "");
+        click(screen, mode.widget, 0.5);
+        check(CONFIGS.rotationMode.getValue() == Configs.RotationMode.LOCK, "back to Lock", "");
 
         ConfigWidgetRegistry.ConfigEntry size = (ConfigWidgetRegistry.ConfigEntry) entryFor(screen, CONFIGS.size);
         Widget slider = size.widget;
@@ -1435,19 +1530,16 @@ public class AutoTest {
             return;
         }
         EntityPlayerMP player = serverPlayer();
-        WorldSettings.GameType spectator = null;
-        for (WorldSettings.GameType type : WorldSettings.GameType.values()) {
-            if (type.name().equals("SPECTATOR")) spectator = type;
-        }
+        WorldSettings.GameType spectator = EtFuturumCompat.spectatorGameType();
         if (spectator == null) {
-            note("no SPECTATOR game type, spectator check skipped");
+            note("Et Futurum's spectator mode is off, spectator check skipped");
             return;
         }
         player.setGameType(spectator);
     }
 
     private void checkSpectator() {
-        if (!cpw.mods.fml.common.Loader.isModLoaded("etfuturum")) return;
+        if (EtFuturumCompat.spectatorGameType() == null) return;
         check(EtFuturumCompat.isSpectator(mc.thePlayer), "Et Futurum spectator mode is recognised", "");
         CONFIGS.resetAll();
         renderer.render(0);
@@ -1455,6 +1547,7 @@ public class AutoTest {
     }
 
     private void finish() {
+        check(true, "frames drawn during the run", String.valueOf(framesRendered));
         String summary = "RESULT passed=" + passed + " failed=" + failed;
         report.add(summary);
         ModInfo.LOGGER.info("[autotest] " + summary);
@@ -1479,7 +1572,10 @@ public class AutoTest {
             mc.gameSettings.hideGUI = false;
             mc.gameSettings.showDebugInfo = false;
         }
-        ModInfo.LOGGER.info("[autotest] done, shutting down");
-        mc.shutdown();
+        // The game stays open for whoever is watching; it quits by itself only when left alone
+        ModInfo.LOGGER.info("[autotest] done; the game quits after " + IDLE_EXIT_MS / 1000 + " s without input");
+        idleWatch = true;
+        lastActivity = System.currentTimeMillis();
+        lastFingerprint = activityFingerprint();
     }
 }

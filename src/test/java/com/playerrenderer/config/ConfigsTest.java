@@ -11,13 +11,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConfigsTest {
-    /** Id, default, min, max of every option: the 1.21 version's, except the head and body yaw ranges. */
+    /** Id, default, min, max of every option: the 1.21 version's, except the head and body yaw ranges (Look Around's). */
     private static final Object[][] EXPECTED = {
             {"playerrenderer:display_paperdoll", true, null, null},
             {"playerrenderer:rotation_mode", Configs.RotationMode.LOCK, null, null},
@@ -106,6 +107,14 @@ class ConfigsTest {
         Configs configs = new Configs();
         assertSame(Configs.RotationMode.class, configs.rotationMode.getType());
         assertSame(Configs.PoseOffsetMethod.class, configs.poseOffsetMethod.getType());
+    }
+
+    @Test
+    void rotationModesKeepTheirNamesAndOrder() {
+        // The config file stores the names, and the settings screen's button steps through them in this order
+        assertArrayEquals(new Configs.RotationMode[]{Configs.RotationMode.UNLOCK, Configs.RotationMode.LOCK,
+                Configs.RotationMode.LOOK_AROUND}, Configs.RotationMode.values());
+        assertEquals("LOOK_AROUND", Configs.RotationMode.LOOK_AROUND.name());
     }
 
     @Test

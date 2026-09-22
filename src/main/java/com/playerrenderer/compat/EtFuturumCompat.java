@@ -5,13 +5,15 @@ import cpw.mods.fml.common.Loader;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.world.WorldSettings;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 
 /**
- * Et Futurum Requiem (in GT New Horizons) backports two things the doll cares about: the elytra and spectator mode.
+ * Et Futurum Requiem (in GT New Horizons) backports three things the doll cares about: the elytra, spectator mode
+ * and 1.9-style boats.
  * Both are reached by reflection, so the mod neither needs nor ships against it.
  *
  * <p>Elytra: EFR mixes {@code IElytraPlayer} into {@code EntityPlayer}. Spectator: EFR's spectator does not move the
@@ -29,6 +31,11 @@ public final class EtFuturumCompat {
 
     private static Method isSpectator;
     private static Field spectatingEntities;
+    private static Field spectatorGameType;
+
+    private static Class<?> newBoat;
+    private static Class<?> newBoatSeat;
+    private static Method seatGetBoat;
 
     private EtFuturumCompat() {
     }
@@ -56,10 +63,53 @@ public final class EtFuturumCompat {
             isSpectator = spectator.getMethod("isSpectator", EntityPlayer.class);
             spectatingEntities = spectator.getDeclaredField("SPECTATING_ENTITIES");
             spectatingEntities.setAccessible(true);
+            spectatorGameType = spectator.getField("SPECTATOR_GAMETYPE");
         } catch (Throwable t) {
             isSpectator = null;
             spectatingEntities = null;
             ModInfo.LOGGER.info("Et Futurum spectator mode not found: {}", t.toString());
+        }
+        try {
+            newBoat = Class.forName("ganymedes01.etfuturum.entities.EntityNewBoat");
+            newBoatSeat = Class.forName("ganymedes01.etfuturum.entities.EntityNewBoatSeat");
+            seatGetBoat = newBoatSeat.getMethod("getBoat");
+        } catch (Throwable t) {
+            newBoat = null;
+            newBoatSeat = null;
+        }
+    }
+
+    /**
+     * Whether this is one of Et Futurum's 1.9-style boats. Unlike the 1.7.10 boat, it points where its yaw says, the
+     * way any entity does, and seats a lone rider in the middle.
+     */
+    public static boolean isNewBoat(Entity entity) {
+        init();
+        return newBoat != null && newBoat.isInstance(entity);
+    }
+
+    /**
+     * The boat behind one of Et Futurum's boat seats. A second passenger rides an invisible seat entity that follows
+     * the boat; drawing the seat would draw nothing, so the doll draws the boat.
+     */
+    public static Entity boatOfSeat(Entity entity) {
+        init();
+        if (newBoatSeat == null || !newBoatSeat.isInstance(entity)) return null;
+        try {
+            return (Entity) seatGetBoat.invoke(entity);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Et Futurum's spectator game type, or null when it is not installed or spectator mode is off. */
+    public static WorldSettings.GameType spectatorGameType() {
+        init();
+        if (spectatorGameType == null) return null;
+        try {
+            return (WorldSettings.GameType) spectatorGameType.get(null);
+        } catch (Throwable t) {
+            return null;
         }
     }
 

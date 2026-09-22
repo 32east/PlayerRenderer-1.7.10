@@ -15,9 +15,10 @@ import java.util.Set;
 /**
  * Every option of the mod, in the order the config screen lists them.
  *
- * <p>Same ids, defaults and ranges as the 1.21 version of the mod, except the head and body yaw ranges, which now
- * default to a doll that turns when the player looks around (0 there restores the old motionless doll). Left out,
- * because 1.7.10 has nothing for them to act on:
+ * <p>Same ids, defaults and ranges as the 1.21 version of the mod, except the head and body yaw ranges: they belong to
+ * the Look Around rotation mode, which is new here, and default to how far it turns. The 1.21 Lock read them too, with
+ * defaults of 0; Lock here ignores them and stays as still as it was with those. Left out, because 1.7.10 has nothing
+ * for them to act on:
  * the swimming/crawling offset (no swimming pose before 1.13) and the background blur toggle (1.7.10 menus do not
  * blur). The elytra offset and the spectator switch stay: GT New Horizons gets both from Et Futurum Requiem.</p>
  */
@@ -135,8 +136,9 @@ public class Configs {
         AUTO, MANUAL, FORCE_STANDING, DISABLED
     }
 
+    /** The config file stores the names; the settings screen's button steps through them in this order. */
     public enum RotationMode {
-        UNLOCK, LOCK
+        UNLOCK, LOCK, LOOK_AROUND
     }
 
     @FunctionalInterface

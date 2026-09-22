@@ -29,7 +29,7 @@ class GsonConfigPersistenceTest {
     private static Configs changedConfigs() {
         Configs configs = new Configs();
         configs.displayPaperDoll.setValue(false);
-        configs.rotationMode.setValue(Configs.RotationMode.UNLOCK);
+        configs.rotationMode.setValue(Configs.RotationMode.LOOK_AROUND);
         configs.offsetX.setValue(0.5);
         configs.size.setValue(1.25);
         configs.mirrored.setValue(false);
@@ -61,7 +61,7 @@ class GsonConfigPersistenceTest {
         JsonObject root = new JsonParser().parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
         JsonObject general = root.getAsJsonObject("playerrenderer:general");
         assertEquals(1.25, general.get("playerrenderer:size").getAsDouble());
-        assertEquals("UNLOCK", general.get("playerrenderer:rotation_mode").getAsString());
+        assertEquals("LOOK_AROUND", general.get("playerrenderer:rotation_mode").getAsString());
         assertFalse(general.get("playerrenderer:display_paperdoll").getAsBoolean());
         assertEquals(7, root.getAsJsonObject("playerrenderer:details").get("playerrenderer:world_light_min").getAsInt());
         assertEquals(3, root.getAsJsonObject("playerrenderer:hidden").get("playerrenderer:last_config_tab_idx").getAsInt());

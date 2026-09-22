@@ -1,6 +1,7 @@
 package com.playerrenderer.hud;
 
 import com.playerrenderer.config.Configs.PoseOffsetMethod;
+import com.playerrenderer.config.Configs.RotationMode;
 
 /**
  * The numbers behind the doll's pose, kept free of Minecraft types so they can be unit tested against the 1.21 version.
@@ -17,9 +18,9 @@ public final class PaperDollMath {
     public static final double SNEAK_HEAD_DROP = 1.0 / 16.0 * 0.9375;
     /** {@code RenderPlayer} lowers every sneaking player other than the local one by this much. */
     public static final double SNEAK_RENDER_DROP = 0.125;
-    /** Share of the head's turn that the locked doll's body follows, so looking aside turns the shoulders a little. */
+    /** Share of the head's turn that a LOOK_AROUND doll's body follows, so looking aside turns the shoulders a little. */
     public static final double BODY_FOLLOW = 0.3;
-    /** Time constant of the doll's resting direction catching up with the body, in seconds. */
+    /** Time constant of a LOOK_AROUND doll's resting direction catching up with the body, in seconds. */
     public static final double ANCHOR_SECONDS = 0.3;
 
     private PaperDollMath() {
@@ -55,21 +56,7 @@ public final class PaperDollMath {
         return (float) clamp(fallFlyingTicks * fallFlyingTicks / 100f, 0f, 1f);
     }
 
-    /**
-     * The head, body and pitch the doll is posed with.
-     *
-     * <p>Pitch and UNLOCK are the 1.21 version's. LOCK is not: there the head and body yaw ranges clamped the
-     * absolute world yaw, so with a range set the head followed the player only while they faced roughly south,
-     * and with the default ranges of 0 the doll never turned at all. Here a locked doll rests facing the viewer and
-     * shows how the player turns relative to that rest: the head turns by the real head-to-body angle plus any
-     * turn of the body the rest has not caught up with yet, the body by that turn plus {@link #BODY_FOLLOW} of the
-     * head's. The ranges cap both; 0 keeps the old motionless doll.</p>
-     *
-     * <p>The turn is applied so the doll looks towards the side of the screen the player turns to, mirrored or not;
-     * the 1.21 formula made a mirrored doll look the opposite way.</p>
-     *
-     * @param anchorYaw the body yaw the doll rests at, following the body with a delay ({@link #followAnchor})
-     */
+    /** The head, body and pitch the doll is posed with. */
     public static final class Rotations {
         /**
          * Whether head and body yaw are pinned; when false (UNLOCK) the entity keeps its own yaw and both fields
@@ -92,7 +79,21 @@ public final class PaperDollMath {
     }
 
     /**
-     * @param lock whether rotation mode is LOCK; UNLOCK leaves head and body yaw where the entity has them
+     * Poses the doll for the rotation mode.
+     *
+     * <p>Pitch, UNLOCK and LOCK are the 1.21 version's, LOCK as it comes with its default yaw ranges of 0: head and
+     * body stay at their configured yaws whatever the player does, and only the pitch follows. The 1.21 LOCK also
+     * read the yaw ranges and clamped the absolute world yaw with them, so a head given a range followed the player
+     * only while they faced roughly south; here the ranges belong to LOOK_AROUND and LOCK ignores them.</p>
+     *
+     * <p>LOOK_AROUND is new. The doll rests facing the viewer and shows how the player turns relative to that rest:
+     * the head turns by the real head-to-body angle plus any turn of the body the rest has not caught up with yet,
+     * the body by that turn plus {@link #BODY_FOLLOW} of the head's. The ranges cap both, and the turn is applied
+     * so the doll looks towards the side of the screen the player turns to, mirrored or not.</p>
+     *
+     * @param mode      UNLOCK leaves head and body yaw where the entity has them
+     * @param anchorYaw the body yaw a LOOK_AROUND doll rests at, following the body with a delay ({@link #followAnchor})
+     * @param mirrored  whether the doll is drawn mirrored
      */
     public static Rotations rotations(float partialTicks,
                                       float prevHeadYaw, float headYaw,
@@ -101,17 +102,20 @@ public final class PaperDollMath {
                                       double cfgHeadYaw, double cfgHeadYawRange,
                                       double cfgBodyYaw, double cfgBodyYawRange,
                                       double cfgPitch, double cfgPitchRange,
-                                      boolean lock, float anchorYaw, boolean mirrored) {
+                                      RotationMode mode, float anchorYaw, boolean mirrored) {
+        final float pitchClamp = (float) (clamp(lerp(partialTicks, prevPitch, pitch), -cfgPitchRange, cfgPitchRange) + cfgPitch);
+        if (mode != RotationMode.LOOK_AROUND) {
+            return new Rotations(mode == RotationMode.LOCK, (float) (180 - cfgHeadYaw), (float) (180 - cfgBodyYaw), pitchClamp);
+        }
+
         final float headLerp = lerp(partialTicks, prevHeadYaw, headYaw);
         final float bodyLerp = lerp(partialTicks, prevBodyYaw, bodyYaw);
-        final float pitchClamp = (float) (clamp(lerp(partialTicks, prevPitch, pitch), -cfgPitchRange, cfgPitchRange) + cfgPitch);
-
         final float twist = wrapDegrees(headLerp - bodyLerp);
         final float bodyTurn = wrapDegrees(bodyLerp - anchorYaw);
         final double side = mirrored ? -1 : 1;
         final double dollBody = cfgBodyYaw + side * clamp(bodyTurn + BODY_FOLLOW * twist, -cfgBodyYawRange, cfgBodyYawRange);
         final double dollHead = cfgHeadYaw + side * clamp(bodyTurn + twist, -cfgHeadYawRange, cfgHeadYawRange);
-        return new Rotations(lock, (float) (180 - dollHead), (float) (180 - dollBody), pitchClamp);
+        return new Rotations(true, (float) (180 - dollHead), (float) (180 - dollBody), pitchClamp);
     }
 
     /** What the renderer needs to know about the entity to place it; mirrors the 1.21 pose queries. */
