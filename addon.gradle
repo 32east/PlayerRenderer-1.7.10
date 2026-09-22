@@ -12,6 +12,9 @@ tasks.configureEach { task ->
 
 tasks.named('test') {
     useJUnitPlatform()
+    // Minecraft's log4j config writes logs/latest.log into the working directory; keep it out of the tree
+    workingDir = layout.buildDirectory.dir('test-run').get().asFile
+    doFirst { workingDir.mkdirs() }
     testLogging {
         events 'failed'
         exceptionFormat 'full'
