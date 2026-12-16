@@ -1,6 +1,7 @@
 package com.playerrenderer.hud;
 
 import com.playerrenderer.ModInfo;
+import com.playerrenderer.compat.AngelicaHurtFlash;
 import com.playerrenderer.compat.EtFuturumCompat;
 import com.playerrenderer.config.Configs;
 import com.playerrenderer.config.Configs.PoseOffsetMethod;
@@ -24,6 +25,7 @@ import net.minecraft.util.MathHelper;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import net.minecraftforge.client.event.RenderLivingEvent;
+import net.minecraftforge.client.event.RenderPlayerEvent;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -85,6 +87,7 @@ public class PaperDollRenderer {
      */
     private final Map<Entity, Anchor> anchors = new WeakHashMap<>();
     private boolean rendering;
+    private AngelicaHurtFlash activeHurtFlash;
     /** Set while a mirrored doll is drawn, whose triangles are wound clockwise on screen. */
     private boolean mirroredWinding;
     private int failures;
@@ -506,6 +509,9 @@ public class PaperDollRenderer {
             // doRender, not RenderManager.renderEntityWithPosYaw: that one also casts the shadow onto whatever blocks
             // are under the real player, sets the entity on fire and draws F3+B hitboxes, all of which the 1.21
             // version switches off for the doll. The yaw only matters to renderers of things that are not alive.
+            if (targetEntity instanceof EntityPlayer) {
+                activeHurtFlash = AngelicaHurtFlash.begin((EntityPlayer) targetEntity);
+            }
             render.doRender(targetEntity, offsetX, offsetY, offsetZ, renderYaw, partialTicks);
         } catch (Throwable t) {
             // A doll is not worth a crash. Mod layers on the player renderer do not always expect a GUI context.
@@ -513,6 +519,10 @@ public class PaperDollRenderer {
                 ModInfo.LOGGER.error("Could not render the paper doll for " + targetEntity, t);
             }
         } finally {
+            if (activeHurtFlash != null) {
+                activeHurtFlash.restore();
+                activeHurtFlash = null;
+            }
             mirroredWinding = false;
             RenderHelper.disableStandardItemLighting();
             GL11.glDisable(GL12.GL_RESCALE_NORMAL);
@@ -556,6 +566,13 @@ public class PaperDollRenderer {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onNameTagPost(RenderLivingEvent.Specials.Post event) {
         if (rendering && mirroredWinding) GL11.glFrontFace(GL11.GL_CW);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
+    public void onPlayerEquipmentPre(RenderPlayerEvent.Specials.Pre event) {
+        // The player model and its armor are already drawn. Held items and extra layers such as
+        // Female Gender Mod's chest have their own rendering passes.
+        if (activeHurtFlash != null) activeHurtFlash.beforeEquipment(event.entityPlayer);
     }
 
     /** What the last call drew, for the in-game test. */

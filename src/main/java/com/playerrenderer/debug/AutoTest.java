@@ -1002,20 +1002,50 @@ public class AutoTest {
 
     private void probeHurt(float pt) {
         CONFIGS.resetAll();
+        CONFIGS.useWorldLight.setValue(false);
         holdStill(0);
         DollImage normal = capture(pt);
         mc.thePlayer.hurtTime = 5;
         DollImage hurt = capture(pt);
         CONFIGS.hurtFlash.setValue(false);
         DollImage hurtOff = capture(pt);
+        check(mc.thePlayer.hurtTime == 5, "HUD rendering preserves the player's hurt timer", "");
         mc.thePlayer.hurtTime = 0;
+        CONFIGS.hurtFlash.setValue(true);
+        DollImage recovered = capture(pt);
         saveCapture(hurt, "hurt");
         double[] n = normal.meanRgb(), h = hurt.meanRgb();
         check(h[0] - h[1] > n[0] - n[1] + 20, "hurt flash turns the doll red",
                 String.format("r-g %.1f -> %.1f", n[0] - n[1], h[0] - h[1]));
+        int[] box = normal.bbox();
+        if (box != null) {
+            String[] parts = {"head", "body", "legs"};
+            int top = box[1], height = box[3] - box[1] + 1;
+            for (int i = 0; i < parts.length; i++) {
+                int from = top + height * i / parts.length, to = top + height * (i + 1) / parts.length;
+                double before = redShift(normal, from, to), after = redShift(hurt, from, to);
+                check(after > before + 10, "hurt flash turns the " + parts[i] + " red",
+                        String.format("r-g %.1f -> %.1f", before, after));
+            }
+        }
         check(DollImage.mismatch(normal, hurtOff, 0) == 0, "hurt flash off keeps the doll as it is", "");
-        check(mc.thePlayer.hurtTime == 0, "the player's hurt time is untouched", "");
+        check(DollImage.mismatch(normal, recovered, 0) == 0, "the next unhurt frame has its normal colors", "");
         CONFIGS.resetAll();
+    }
+
+    /** Mean of R - G over the doll's pixels in rows [top, bottom): how red that band is. */
+    private static double redShift(DollImage image, int top, int bottom) {
+        double sum = 0;
+        int n = 0;
+        for (int y = Math.max(0, top); y < Math.min(image.height, bottom); y++) {
+            for (int x = 0; x < image.width; x++) {
+                int v = image.argb[y * image.width + x];
+                if ((v >>> 24) == 0) continue;
+                sum += ((v >> 16) & 255) - ((v >> 8) & 255);
+                n++;
+            }
+        }
+        return n == 0 ? 0 : sum / n;
     }
 
     private void probeSwing(float pt) {
